@@ -1,187 +1,265 @@
-  
+# FliX Lite — IPEM Plus Firmware & AC Measurement Guide
 
-# FliX - DitroniX Power Energy Monitor Firmware
+Development and bring-up firmware for the **DitroniX IPEM Plus** (`ESP32-C5` / `ATM90E36A` / `LoRa SX1262`), paired with a complete hardware, AC wiring, jumper, and register reference compiled from the `1.2606.104P` schematics and datasheets.
 
-## Reference documents
+![IPEM Plus Overview](IPEM%20Plus%20-%20Overview.png)
 
-- [CT clamps](https://ditronix.github.io/projects/ipem-plus/AC-Current-and-Power---CT-Clamps)
-- [Rogowski coils](https://ditronix.github.io/projects/ipem-plus/AC-Current-and-Power---Rogowski-Coils)
-- [ATM90E36A firmware example values](https://ditronix.github.io/projects/ipem-plus/ATM90E36A-firmware-example-values)
-- [ATM90E36 register reference](https://ditronix.github.io/projects/ipem-plus/ATM90E36-Registers)
+## Table of Contents
+1. [Firmware Overview (FliX Lite)](#1-firmware-overview-flix-lite)
+2. [PlatformIO Setup & Configuration Options](#2-platformio-setup--configuration-options)
+3. [Safety & Galvanic Isolation](#3-safety--galvanic-isolation)
+4. [Board Terminal Connections](#4-board-terminal-connections)
+5. [Powering the IPEM Plus](#5-powering-the-ipem-plus)
+6. [AC Voltage Wiring & Jumper Configurations](#6-ac-voltage-wiring--jumper-configurations)
+7. [AC Current Sensors (CT Clamps & Rogowski Coils)](#7-ac-current-sensors-ct-clamps--rogowski-coils)
+8. [How IPEM Plus Reads & Processes AC](#8-how-ipem-plus-reads--processes-ac)
+9. [Production Schematics (1.2606.104P)](#9-production-schematics-12606104p)
+10. [Updates, Acknowledgements & Resources](#10-updates-acknowledgements--resources)
 
-## FliX Lite Development Code for IPEM Plus
+---
 
-This purpose of this release of FLiX Lite is to test the **IPEM Plus** board main GPIO's and ATM90E36, on reading data and outputting.
+## 1. Firmware Overview (FliX Lite)
 
-All **IPEM Plus** boards are tested using this firmware, in order to have a baseline test prior to shipping.  
+This release of **FliX Lite** (`v260703`) tests the **IPEM Plus** core GPIOs and **ATM90E36A** metering registers and serves as the factory baseline test prior to shipping. It can be used as-is for hardware bring-up or as a starting point for custom IoT firmware.
 
-Powering up the board, will see LEDs flashing and the display, if connected, display the test text.
+* **Power-Up & Peripherals:** Cycles onboard status LEDs (`OPTO_OUT`, `GPO_PWM`, `USER_LED`, `ENLP`) and initializes an I2C OLED display automatically if detected during the I2C scan.
+* **ATM90E36A Metering Readout:** Reads and prints Voltage, Current (`CT1`–`CT3`, `CTN`), Active/Reactive/Apparent Power, Power Factor, Phase Angle, Harmonics, Chip Temperature, and Mains Frequency over USB Serial (`115200` baud).
+* **RS485 Output:** Transmits voltage, current, and test strings over `Serial1` (`9600` baud).
+* **LoRa SX1262 Safety:** LoRa configuration and transmission are intentionally disabled in this firmware to protect the RF power amplifier (PA) when running without an antenna. See the [GitHub Code Folder](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/tree/main/Code) for dedicated LoRa examples.
 
-The code will read the ATM90E36 registers on power up and display status information via the serial port (USB).
+### Baseline Test Setup
+* **Board:** IPEM Plus (with or without an I2C OLED attached).
+* **Current Sensors:** 1–3 CT clamps on Inputs `1`–`3` around a single-phase live conductor (baseline: **YHDC SCT013-000 100 A / 50 mA**).
+* **Voltage Reference:** Isolated bell transformer (e.g., DAT01A on the 12 V AC tap, outputting ~18–19 V RMS AC) with **Single Phase jumpers** fitted so `AC_V1` bridges across `V2` and `V3`.
+* **Test Load:** Known resistive load (e.g., 300 W).
 
-The code will read the ATM90E36 Voltage and Current registers and display readings.
+---
 
-In addition, an output is also made to the RS485 port.
+## 2. PlatformIO Setup & Configuration Options
 
-No configuration, transmission or setup from the LoRa SX1262 is provided in this test firmware.  This is to protect the transmitter PA, in the event of running this firmware with no antenna.  Examples code for LoRa can be found in the below.
+This project is built with **PlatformIO** in VS Code using the `pioarduino` ESP32-C5 platform.
 
-### Example Code 
+1. Open the `FliX Lite Development Code for IPEM Plus` folder directly in VS Code (so `platformio.ini` is at the workspace root).
+2. Let PlatformIO download the `pioarduino` toolchain and `lib_deps` (`GyverOLED`, `Adafruit NeoPixel`), then click **Build** / **Upload**.
+3. Open the Serial Monitor at **`115200` baud**. Full setup notes are available on the [PlatformIO ESP32-C5 Wiki](https://ditronix.github.io/projects/ipem-plus/PlatformIO-ESP32%E2%80%90C5.html).
 
-Please see the [GitHub Code Folder for examples](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/tree/main/Code)
- 
+### Key Switches (`include/Hardware.h`)
 
-### FliX Development Code - IPEM Plus [ATM90E36]
+| Switch | Description | `v260703` Default |
+| :--- | :--- | :--- |
+| `EnableBasicLoop` | Prints ATM90E36A readings continuously in `loop()` (set `false` to print once per reset). | `true` |
+| `EnableTopLevelView` | Minimizes serial output to top-level voltage/current/power values when `true`. | `true` |
+| `EnableDisplayBoardConfiguration` | Prints board and software configuration details on startup when `DisplayFull` is `true`. | `false` |
+| `EnableOLEDLoop` | Enables periodic OLED updates (auto-overridden by I2C scan if no OLED is detected). | `false` |
+| `LoopDelay` | Delay in seconds between loop iterations. | `1` |
 
-  
+---
 
--  **[IPEM Plus Power Energy Monitor](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor)**
+## 3. Safety & Galvanic Isolation
 
-  
+> **WARNING:** **Never connect high-voltage mains AC (80–240 V) directly to the IPEM Plus board.**
 
-- [**Wiki Pages**](https://ditronix.github.io/projects/ipem-plus/).
+All AC voltage monitoring uses **external galvanically isolated low-voltage AC transformers** (such as a double-insulated bell/chime transformer) to step mains voltage down to **8–19 V RMS AC** before reaching the board's screw terminals.
 
--  [**ATM90E36-Block-Diagram**](https://ditronix.github.io/projects/ipem-plus/ATM90E36-Block-Diagram.html)
+![IPEM Plus AC Input Isolation and Configurations](IPEM%20Plus%20AC%20Input.png)
 
--  [**ATM90E36-Registers**](https://ditronix.github.io/projects/ipem-plus/ATM90E36-Registers.html)
+### Reference Transformer Specifications (`Transformer Info.txt`)
 
-## **Test Setup**
+```text
+Example Double Insulated Bell Chime Transformer: Part Number DAT01A (Greenbrook.co.uk)
+In-built thermal cut-out, short circuit and overload protection (self-resetting). 4/8/12V AC Output @ 1A.
+Datasheet: [https://www.greenbrook.co.uk/dat01a](https://www.greenbrook.co.uk/dat01a)
 
-  
+Mains Input: 246.2 V RMS AC
+Secondary Output:
+  4V tap  =  6.40 V RMS AC
+  8V tap  = 12.80 V RMS AC (16.43 V DC rectified)
+  12V tap = 19.23 V RMS AC
 
-The test setup is an **IPEM Plus** board, either with, or without an OLED display plugged in.
+The 12V output setting performs best and the IPEM Plus ATM90E36 VP input is designed for this.
+Note: IPEM Plus AP SMPS Regulator Input Voltage, Absolute Max: 32 V DC
+```
 
- - Connect one, two or three CT Clamps, Input 1-3.  
- - Placed on a single phase. known resistive load live connection.  
- - The test baseline is using the YHDC SCT013000 100A / 50mA
+*(Note: On schematic `1.2606.104P` Sheet 2, the `AP63203` 3.3 V buck SMPS IC lists a 35 V max input rating, while the board design limit is 32 V DC absolute max.)*
 
-My test lab setup uses 300W Resistive loads and a DAT01 Mains Bell transformer, using the 12V AC output.  This providing approximately 18V AC RMS. 
+---
 
-The Single Phase jumpers are inserted, so the 12V AC voltage on input one, is also connected to input 2 and 3.
+## 4. Board Terminal Connections
 
-## **Jumpers**
+![IPEM Plus Terminal Connections](IPEM%20Plus%20-%20Terminal%20Connections.png)
 
-It is important to ensure the 2mm jumpers are inserted as shown below.
+### Left-Side Terminals (Power, AC Voltage Sense, ADC/GPIO, RS485)
+* **Orange Terminal Block (`TB2-OR` — Board Power Input):** `DC + Supply` (5–20 V DC), `Board GND`
+* **Grey Terminal Blocks (`TB5`, `TB6` — Low-Voltage AC Voltage Sense Inputs, 8–19 V RMS AC):**
+  * `AC_V3 Input` (`TB5` pin 1)
+  * `AC_V2 Input` (`TB5` pin 2)
+  * `AC_V1 Input` (`TB6` pin 1)
+  * `Board GND` / Common (`TB6` pin 2)
+* **Green Terminal Block (`TB4`):** `ADC2 Input` (0–60 V / max 75 V via divider), `ADC3 Input`, `GP14` (3.3 V In/Out)
+* **Black Terminal Block (`TB1`, `TB3-BK`):** `RS485 A`, `RS485 B`, `Board GND`
 
-[Jumper Positions](https://ditronix.github.io/projects/ipem-plus/Jumper-Configurations.html)
+### Right-Side Terminals (Current Sensors, OPTO Out, FET Out)
+* **Grey Terminal Blocks (`TB7`–`TB10` — Differential Current Inputs for CT Clamps or Rogowski Coils):**
+  * **Channel 1 (Phase A, `TB10`):** `1 P Input` (`IN_1_P`), `1 N Input` (`IN_1_N`)
+  * **Channel 2 (Phase B, `TB9`):** `2 P Input` (`IN_2_P`), `2 N Input` (`IN_2_N`)
+  * **Channel 3 (Phase C, `TB8`):** `3 P Input` (`IN_3_P`), `3 N Input` (`IN_3_N`)
+  * **Channel 4 (Neutral, `TB7`):** `4 P Input` (`IN_4_P`), `4 N Input` (`IN_4_N`)
+* **Top Green Block (`TB2-GN`):** Isolated `OPTO Out Collector` / `Emitter`
+* **Bottom Green Block (`TB3-GN`):** `GP15 FET/TXEN Out` / `Board GND`
 
-The [Single Phase](https://ditronix.github.io/projects/ipem-plus/Jumper-Configurations.html#single-phase) is the ideal default baseline for your testing.
+---
 
-  
+## 5. Powering the IPEM Plus
 
-## **The Code**
+The IPEM Plus can be powered via:
+1. **USB-C** (`+VBUS`) — sufficient for flashing and bench testing without AC mains connected,
+2. **DC Supply** (`TB2-OR`, 5–20 V DC), or
+3. **AC Voltage Sense Input (`AC_V1`)** by fitting the **`AC to DC` jumper (`JP32`)**.
 
-  
+All three power paths are **Schottky-diode protected** (`D10`, `D17` `RB168VAM150` on schematic `1.2606.104P` Sheet 2) before feeding the `AP63203` 3.3 V buck SMPS regulator.
 
-The code is developed using PlatformIO.
+![IPEM Plus AC and DC Power](IPEM%20Plus%20-%20AC%20-%20DC%20Power.png)
 
-Launch PlatformIO and open the FLiX Lite folder found in the code direcrtory.
+![IPEM Plus Default Jumpers AC Power](IPEM%20Plus%20-%20Default%20Jumpers%20AC%20Power.png)
 
-Platform IO setup information can be found in the [Wiki](https://ditronix.github.io/projects/ipem-plus/PlatformIO-ESP32%E2%80%90C5.html)
- 
+---
 
-## **Options**
+## 6. AC Voltage Wiring & Jumper Configurations
 
-  
+Ensure all **2 mm jumpers** are fitted according to your mains installation (full reference on the [Jumper Configurations Wiki](https://ditronix.github.io/projects/ipem-plus/Jumper-Configurations.html)):
 
-In the FLIX Lite Code, you have some initial test options.
+| AC System | Transformer Wiring | Left `AC Phases` Jumpers (`JP30`: `1+2`, `JP31`: `2+3`) | Top-Right `Split Phs` Jumpers (`JP18,19,22,23,26,27`) |
+| :--- | :--- | :--- | :--- |
+| **Single Phase** *(Default)* | 1 transformer across `AC_V1` and `Board GND` | **Fit both** (`1+2` and `2+3`) to bridge `V1`–`V2`–`V3` | **NOT fitted** |
+| **Dual / Split Phase** (e.g., 120/240 V) | 2 transformers: L1 → `AC_V1`, L2 → `AC_V3`, returns → `Board GND` (`AC_V2` unused) | **NOT fitted** | **Fit all 6** (grounds/disables `V2`, `I2`, and `I4` inputs) |
+| **Three Phase** (3P3W / 3P4W) | 3 transformers: L1 → `AC_V1`, L2 → `AC_V2`, L3 → `AC_V3`, returns → `Board GND` | **NOT fitted** | **NOT fitted** |
 
-  
+### Single Phase Jumpers
+![Single Phase Voltage Jumpers](IPEM%20Plus%20-%20Default%20Jumpers%20Single%20Phase%20Voltage.png)
 
-**Switches**
+### Dual / Split Phase Jumpers
+![Split Phase Voltage Jumpers](IPEM%20Plus%20-%20Default%20Jumpers%20Split%20Phase%20Voltage.png)
 
-  
+### Three Phase Jumpers
+![Three Phase Voltage Jumpers](IPEM%20Plus%20-%20Default%20Jumpers%20Three%20Phase%20Voltage.png)
 
-- Hardware.h
+---
 
--  **EnableBasicLoop**
+## 7. AC Current Sensors (CT Clamps & Rogowski Coils)
 
-*- Set to true to display, in Serial Monitor, loop readings and displaying only one per reset cycle. Default false.*
+![IPEM Plus Current Monitoring Options](IPEM%20Plus%20-%20Current%20Monitoring.png)
 
--  **EnableDisplayBoardConfiguration**
+Clamp each current sensor around a **single live conductor** (never around both Live and Neutral together) and wire its leads to the `P` and `N` screw terminals for Channels `1`–`3` (and optionally Neutral `4`).
 
-*- Set to true to display, in Serial Monitor, board software configuration Information if DisplayFull is true. Default true.*
+![CT Clamp Connected to Consumer Unit Tails](IPEM%20Plus%20CT%20Clamp%20connected%20to%20Consumer%20Unit%20Tails.jpg)
 
--  **EnableOLEDLoop**
+Each of the 4 channels has a bank of 3-pin jumpers (`CT` vs. `RCT`) next to the screw terminals:
 
-*- Set to true to enable OLED Display in Loop. Over-ride via I2C Scan. Check OLED Instance below, for OLED Selection.* Default true.
+### Option A: CT Current Clamps (Default)
+* **Supported example:** Current-output CT such as YHDC `SCT013-000` (0–100 A / 0–50 mA, 1:2000 ratio, built-in TVS protection diode; see [`YHDC SCT013 CT Current Clamp Datasheet.pdf`](YHDC%20SCT013%20CT%20Current%20Clamp%20Datasheet.pdf)).
+* **Jumper position:** Fit jumpers on the **Top Pins (`CT`)** (`1–2`).
+* **Hardware behavior:** Switches onboard **2.4 Ω** (`2R4`) burden resistors across the differential input legs to convert CT secondary current into a differential AC voltage.
 
-  
+![Configuration for CT Current Clamps](IPEM%20Plus%20-%20Default%20Jumpers%20CT%20Current%20Clamps.png)
 
-**OLED**
+### Option B: Rogowski Coils (`di/dt` Current Sensors)
+* **Supported examples:** Pulse Electronics `PA3202NL` (`416 µV/A` @ 50 Hz, `500 µV/A` @ 60 Hz; see [`PA320xNL_Series_DS.pdf`](PA320xNL_Series_DS.pdf)), `MRC-16/24/36` ([`Rogowski MRC 16 24 36 Datasheet.pdf`](Rogowski%20MRC%2016%2024%2036%20Datasheet.pdf)), `ESCT-RC24`. Ideal for high currents (~30 A to ~300 kA+).
+* **Jumper position:** Fit jumpers on the **Bottom Pins (`RCT`)** (`2–3`).
+* **Hardware & firmware behavior:** Bypasses the 2.4 Ω burden resistors so the Rogowski `di/dt` voltage feeds directly into the RC filter and ATM90E36A pins. In firmware, enable the ATM90E36A's internal `di/dt` integrator by setting `didtEn` (bit 10) in register `MMode0` (`0x33`).
 
-If you connect an OLED Display, the firmware should automatically detect this in the I2C Scan and enable the OLED 'driver'.
+![Configuration for Rogowski Coils](IPEM%20Plus%20-%20Default%20Jumpers%20Rogowski%20Coils.png)
 
-  
+---
 
-**Current Clamp Inputs**
+## 8. How IPEM Plus Reads & Processes AC
 
-By Default the IPEM Plus is setup for standard YHDC SCT013000 100A / 50mA
+AC measurement happens in three stages: **Analog Front-End Attenuation**, **ATM90E36A ADC Sampling & DSP**, and **ESP32-C5 SPI/DMA Readout**.
 
-  
-  
+![ATM90E36A Block Diagram](ATM90E36A%20Block%20Diagram.png)
 
-## SDK Boards
+### Stage 1: Analog Front-End (Signal Conditioning)
+From Sheet 2 of schematic `1.2606.104P`:
+* **Voltage Channels (`AC_V1`–`AC_V3`):** Each 8–19 V RMS AC input passes through a **100 kΩ / 1 kΩ** resistive divider (~101:1 attenuation) and `18 nF` filter capacitors referenced to `GNDA`, feeding `V1P/V1N`–`V3P/V3N`.
+* **Current Channels (`IN_1`–`IN_4`):** CT burden voltage (across `2.4 Ω` in `CT` mode) or Rogowski `di/dt` voltage (in `RCT` mode) passes through `1 kΩ` series resistors and `18 nF` capacitors into differential inputs `I1P/I1N`–`I4P/I4N`.
+* **ATM90E36A ADC Input Limits:** Up to `720 mVrms` differential at PGA = 1 (`360 mVrms` at PGA = 2, `180 mVrms` at PGA = 4).
 
-  
+### Stage 2: 7-Channel Sigma-Delta ADCs & Embedded DSP (`ATM90E36A`)
+* **Power Mode (`PM0`, `PM1`):** Default jumpers on the lower pins set `PM1:PM0 = 11` (**Normal Mode**), activating all ADCs, DSP, metering, and DFT blocks.
+  ![ATM90E36 Power Modes](IPEM%20Plus%20-%20Default%20Jumpers%20ATM90E36%20Power%20Modes.png)
+* **Sampling:** Driven by a **16.384 MHz** crystal and **1.2 V** internal reference, **7 independent 2nd-order sigma-delta ADCs** simultaneously sample all 3 voltage and 4 current channels at **8 kHz** (2 kHz bandwidth).
+* **DSP Calculations:** Averages measurements over 16 phase-voltage cycles (~320 ms at 50 Hz, ~3 Hz update rate) and integrates instantaneous power at 1 MHz for energy metering.
 
-The **[IPEM Plus](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor)** Development Code contains a number of features, which may be either used purely for development, a basis for your own firmware, or with features enabled (via software switches), provide a complete firmware solution, publishing to the outside World.
+#### Key ATM90E36A Registers & IPEM Plus Defaults
+Compiled from [`IPEM Plus ATM90E36 Registers.pdf`](IPEM%20Plus%20ATM90E36%20Registers.pdf) and [`Atmel M90E36A Datasheet (Annotated).pdf`](Atmel%20M90E36A%20Datasheet%20%28Annotated%29.pdf):
 
-  
+| Register Group | Address(es) | Name(s) | Function / Scale / IPEM Plus Default |
+| :--- | :--- | :--- | :--- |
+| **Config & Gain** | `0x30`–`0x3B` | `ConfigStart`, `PLconstH/L`, `MMode0`, `MMode1`, `CSZero` | Defaults: `MMode0 = 0x0185`, `MMode1 = 0x5555`, `PLconstH = 0x0861`, `PLconstL = 0xC468`, `CSZero = 0x41C5` |
+| **Meas. Calibration** | `0x60`–`0x6F` | `UGainCT1..3`, `IGainCT1..3`, `IgainN`, `CSThree` | Defaults: `UGainCT1..3 = 0x4EE8`, `IGainCT1..3 = 0x82DC`, `IgainN = 0xFD7F`, `CSThree = 0x7A38` |
+| **Energy (R/C)** | `0x80`–`0x94`, `0xA0`–`0xAF` | `APenergyT/CT1..3`, `ANenergyT/CT1..3`, `RP/RN`, `SA/S/SV`, Fund/Harm | Forward/reverse active, reactive, apparent, fundamental & harmonic energy (0.1 or 0.01 CF/LSB; cleared on read); `CF1`–`CF4` pulse onboard LEDs (`A`, `R`, `F`, `H`) |
+| **Power & PF** | `0xB0`–`0xBF`, `0xC0`–`0xCB`, `0xD0`–`0xD7` | `PmeanT/A/B/C`, `Qmean*`, `SAmean*`, `PFmean*`, `Pmean*F/H` | Active (1 W/LSB per phase, 4 W/LSB total), Reactive (1 var/LSB), Apparent (1 VA/LSB), PF (0.001/LSB, `-1.000` to `+1.000`) |
+| **RMS Voltage & Current** | `0xD8`–`0xDF`, `0xE9`–`0xEF` | `UrmsA/B/C`, `IrmsA/B/C`, `IrmsN1`, `IrmsN0` (+ `*LSB`) | `Urms*`: 0.01 V/LSB; `Irms*`: 0.001 A/LSB (`IrmsN1` = sampled Neutral ADC, `IrmsN0` = calculated `Ia+Ib+Ic`) |
+| **Grid Quality & Temp** | `0xF1`–`0xFF` | `THDNU*`, `THDNI*`, `Freq`, `PAngle*`, `Temp`, `Uangle*` | `Freq`: 0.01 Hz/LSB; `PAngle*`/`Uangle*`: 0.1°/LSB (`-180.0°` to `+180.0°`); `THDN*`: 0.01%/LSB; `Temp`: 1 °C/LSB |
+| **Harmonic DFT Engine** | `0x100`–`0x1D1` | `AI_HR2..32`, `AV_HR2..32`, `BI_*`, `CI_*`, `*_THD`, `*_FUND` | 2nd–32nd order harmonic ratios (`Reg / 163.84` %) and THD over 0.5 s DFT window (2 Hz bin resolution) |
 
-This firmware has evolved over time and although originally was purely for bring-up testing, it has expanded into much more. It has developed way past its original bring-up task and is now quite comprehensive. It is though, still work in progress and free to be adapted and used.
+*(Note: Calibration/configuration blocks `0x30`–`0x6F` are protected by Start registers `0x30`/`0x40`/`0x50`/`0x60` and checksums `CS0`–`CS3`. Write `0x5678` to unlock/reset a block, program registers and checksum, then write `0x8765` to enable metering and checksum verification.)*
 
-  
+### Stage 3: ESP32-C5 Readout via SPI (or DMA)
+With the `DMA | SPI` jumper in its default **SPI** position (`DMA_CTRL` low), the ATM90E36A operates as a 4-wire **SPI Slave** (up to 1.2 Mbps) connected to the ESP32-C5:
 
-This test code is OPEN SOURCE and formatted for easier viewing. It may be freely used, or modified as needed. You may use as is, use for bring-up development, simply use the bits you like! final use and for full IoT publishing. It is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+![ATM90E36 DMA SPI Control](IPEM%20Plus%20-%20Default%20Jumpers%20ATM90E36%20DMA%20SPI%20Control.png)
 
-  
+![IPEM Plus Pin Matrix](IPEM%20Plus%20Pin%20Matrix.png)
 
-## **FLiX Updates**
+* **SPI Pin Mapping (ESP32-C5 ↔ ATM90E36A):**
+  * `GPIO10` → `SPI-CLK` (`SCLK`)
+  * `GPIO8` → `SPI_MOSI` (`SDI`)
+  * `GPIO9` ← `SPI_MISO` (`SDO`)
+  * `GPIO7` → `/SPI-CS1 (ATM)` (`CS`)
+* **SPI Frame Format:** 32 SCLK cycles per transaction (`CS` low) — Bit 31: Access (`1` = Read, `0` = Write); Bits 30–16: 15-bit register address (lower 10 bits decoded); Bits 15–0: 16-bit data.
+* **Optional DMA Mode:** Moving the `DMA | SPI` jumper to **DMA** (`DMA_CTRL` high) switches the ATM90E36A to **SPI Master Mode**, continuously streaming raw 8 kHz ADC samples from selected channels (`I4, I1, V1, I2, V2, I3, V3`) via `DMACtrl` (`0x0E`).
 
-- 260527 - Initial 260527 Release for IPEM Plus ATM90E36
+---
 
-  
+## 9. Production Schematics (`1.2606.104P`)
 
-**Continual Development**
+### Sheet 1: ESP32-C5 MCU, LoRa SX1262, RS485, ADC, Expansion & USB
+![IPEM Plus Schematic Page 1](IPEM%20Plus%20ESP32-C5%20SX1262%20E22-900M22S%20LoRa%201.2606.104P%20Schematic%20pg1.png)
 
-  
+### Sheet 2: ATM90E36A Polyphase Metering, Current/Voltage Inputs & Power SMPS
+![IPEM Plus Schematic Page 2](IPEM%20Plus%20ESP32-C5%20SX1262%20E22-900M22S%20LoRa%201.2606.104P%20Schematic%20pg2.png)
 
-Due to the nature of this firmware, all variants of FLiX remain under development and is subject to change, improvements and additions.
+---
 
-During any development, the firmware is carefully tested on the range of supported boards. However, should you notice a gremlin, please feel free to let us know!
+## 10. Updates, Acknowledgements & Resources
 
-**Acknowledgements**
+### FliX Updates
+* **`260703`** — FliX Lite Development Code update for IPEM Plus (`ATM90E36A` / `ESP32-C5`)
+* **`260527`** — Initial release for IPEM Plus `ATM90E36`
 
- - Base 90E36 register formulation is based on the original excellent
-   ground work from Tisham Dhar, whatnick \| ATM90E36 Energy Monitor
-   Core. This then being adapted over time where needed.
+*This firmware is OPEN SOURCE and distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.*
 
- - VSCode / Platform IO base, ATM90E36 Registers/Code Merged, Adapted,
-   Updated, Software Logic/Routines, Bring Up Firmware, Comprehensive
-   Functions and Wi-Fi integration such as OTA, Domoticz Integration
-   etc. by Date Williams.
+### Acknowledgements
+* Base `ATM90E36` register formulation based on the original groundwork by **Tisham Dhar (`whatnick`)** — ATM90E36 Energy Monitor Core.
+* VS Code / PlatformIO port, `ATM90E36` register integration, bring-up firmware, software routines, and Wi-Fi/IoT integrations by **Dave Williams (DitroniX)**.
 
-[Project README](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor#readme)
+### Further Information & Reference Links
 
-## Further information
+| Project Resources | Documentation & Support |
+| :--- | :--- |
+| [IPEM Plus Main Repo](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor) | [Wiki Home](https://ditronix.github.io/projects/ipem-plus/) · [Product Brochure](https://ditronix.github.io/projects/ipem-plus/brochure/) |
+| [Code Examples](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/tree/main/Code) | [CT Clamps](https://ditronix.github.io/projects/ipem-plus/AC-Current-and-Power---CT-Clamps) · [Rogowski Coils](https://ditronix.github.io/projects/ipem-plus/AC-Current-and-Power---Rogowski-Coils) |
+| [Datasheets & Information](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/tree/main/Datasheets%20and%20Information) | [ATM90E36A Example Values](https://ditronix.github.io/projects/ipem-plus/ATM90E36A-firmware-example-values) · [Register Reference](https://ditronix.github.io/projects/ipem-plus/ATM90E36-Registers) |
+| [Certification Records](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/tree/main/Certification) | [Discussions](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/discussions) · [Issues](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/issues) · [Contact DitroniX](https://ditronix.net/pages/contact) |
 
-| Project resources | Community and support |
-| --- | --- |
-| [Code examples](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/tree/main/Code) for firmware and sketches | [Discussions](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/discussions) for questions and feedback |
-| [Datasheets and information](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/tree/main/Datasheets%20and%20Information) for hardware documentation | [Issues](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/issues) for bug reports and fixes |
-| [Certification](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/tree/main/Certification) for project and component records | [Contact DitroniX](https://ditronix.net/pages/contact) |
-| [Project documentation](https://ditronix.github.io/projects/ipem-plus/) · [Product brochure](https://ditronix.github.io/projects/ipem-plus/brochure/) | [Other DitroniX projects](https://github.com/DitroniX?tab=repositories) |
+[Hackster](https://www.hackster.io/DitroniX) · [X / Twitter](https://twitter.com/DitroniX) · [LinkedIn](https://www.linkedin.com/in/g8puo/) · [Support the STEM Projects](https://www.buymeacoffee.com/DitroniX)
 
-[Hackster](https://www.hackster.io/DitroniX) · [X / Twitter](https://twitter.com/DitroniX) · [LinkedIn](https://www.linkedin.com/in/g8puo/) · [Support the STEM projects](https://www.buymeacoffee.com/DitroniX)
+**Dave Williams · Maidstone, UK** — Electronics engineer, software developer, R&D support, RF engineering, product certification and testing, and STEM ambassador.
 
-**Dave Williams · Maidstone, UK**
+### STEM
+**Supporting [STEM Learning](https://www.stem.org.uk/)** — *Life is one long exciting learning curve, help others by setting the seed to knowledge.*
 
-Electronics engineer, software developer, R&D support, RF engineering, product certification and testing, and STEM ambassador.
-
-## STEM
-
-**Supporting [STEM Learning](https://www.stem.org.uk/)**
-
-Life is one long exciting learning curve, help others by setting the seed to knowledge.
-
-<p align="center"><a href="https://www.stem.org.uk/"><img src="https://raw.githubusercontent.com/DitroniX/DitroniX/main/Files/STEM%20Learning.png" alt="DitroniX supporting STEM Learning" width="49%"></a> <img src="https://raw.githubusercontent.com/DitroniX/DitroniX/main/Files/STEM%20Ambassadors%20Volunteer.png" alt="STEM Ambassadors Volunteer" width="49%"></p>
+<p align="center">
+  <a href="https://www.stem.org.uk/"><img src="https://raw.githubusercontent.com/DitroniX/DitroniX/main/Files/STEM%20Learning.png" alt="DitroniX supporting STEM Learning" width="49%"></a>
+  <img src="https://raw.githubusercontent.com/DitroniX/DitroniX/main/Files/STEM%20Ambassadors%20Volunteer.png" alt="STEM Ambassadors Volunteer" width="49%">
+</p>
