@@ -2,7 +2,7 @@
 
 Development and bring-up firmware for the **DitroniX IPEM Plus** (`ESP32-C5` / `ATM90E36A` / `LoRa SX1262`), paired with a complete hardware, AC wiring, jumper, and register reference compiled from the `1.2606.104P` schematics and datasheets.
 
-![IPEM Plus Overview](IPEM%20Plus%20-%20Overview.png)
+![IPEM Plus Overview](docs/images/IPEM%20Plus%20-%20Overview.png)
 
 ## Table of Contents
 1. [Firmware Overview (FliX Lite)](#1-firmware-overview-flix-lite)
@@ -21,6 +21,15 @@ Development and bring-up firmware for the **DitroniX IPEM Plus** (`ESP32-C5` / `
 ## 1. Firmware Overview (FliX Lite)
 
 This release of **FliX Lite** (`v260703`) is an Arduino/PlatformIO bring-up and diagnostic firmware for the **IPEM Plus** (`ESP32-C5` + `ATM90E36A`) used as the factory baseline test prior to shipping. It verifies core GPIOs, I2C peripherals, RS485 TX, RGB/OLED indicators, and ATM90E36A metering registers, and can be used as a starting point for custom IoT firmware.
+
+### Firmware Scope
+
+| In Scope (Implemented) | Out of Scope (Not Implemented) |
+| :--- | :--- |
+| **ATM90E36A SPI Metering Readout:** Hardcoded calibration init, status checks, and live USB Serial readout (`115200` baud) of voltage, current, power, PF, phase angle, THD+N, temperature, and frequency. | **Wireless / IoT Stack:** No Wi-Fi, BLE, Zigbee, MQTT, Web UI, or OTA (`Wi-Fi Options` in `src/main.cpp` is an empty header). |
+| **GPIO & LED Verification:** Boot-time WS2812B RGB test and periodic `50 ms` pulsing of `OPTO_OUT`, `GPO_PWM`, `USER_LED`, and `ENLP`. | **LoRa / LoRaWAN (`SX1262`):** Intentionally omitted to protect the RF PA when running without an antenna. |
+| **Basic RS485 TX Test:** Sends plain-text `LineVoltage1`, `LineCurrentCT1`, and `"Hello World - Test"` over `Serial1` (`9600` baud). | **RS485 RX / Modbus & Button Handling:** RS485 is TX-only plain text; `User_Button` (`GPIO28`) is configured as input but never polled. |
+| **I2C Bus Discovery & Optional OLED:** Scans `0x01–0x7E` to list attached devices and drives an I2C OLED (`0x3C`/`0x3D`) if present. | **Onboard Sensor Drivers, Energy Logging & DMA:** `TMP102`, `DS3231SN` RTC, `EEPROM`, and `ADS1115` are only detected by the I2C scan (not read/written); `GetImportEnergy()` / `GetExportEnergy()` exist in `ATM90E3x.cpp` but are unused; no DMA streaming or individual harmonic DFT bins (`0x100–0x1D1`). |
 
 ### Project Structure
 * [`src/main.cpp`](src/main.cpp) — `setup()`, `loop()`, and `DisplayRegisters()` formatting/output logic.
@@ -76,7 +85,7 @@ This project is built with **PlatformIO** in VS Code using the `pioarduino` ESP3
 
 All AC voltage monitoring uses **external galvanically isolated low-voltage AC transformers** (such as a double-insulated bell/chime transformer) to step mains voltage down to **8–19 V RMS AC** before reaching the board's screw terminals.
 
-![IPEM Plus AC Input Isolation and Configurations](IPEM%20Plus%20AC%20Input.png)
+![IPEM Plus AC Input Isolation and Configurations](docs/images/IPEM%20Plus%20AC%20Input.png)
 
 ### Reference Transformer Specifications (`Transformer Info.txt`)
 
@@ -101,7 +110,7 @@ Note: IPEM Plus AP SMPS Regulator Input Voltage, Absolute Max: 32 V DC
 
 ## 4. Board Terminal Connections
 
-![IPEM Plus Terminal Connections](IPEM%20Plus%20-%20Terminal%20Connections.png)
+![IPEM Plus Terminal Connections](docs/images/IPEM%20Plus%20-%20Terminal%20Connections.png)
 
 ### Left-Side Terminals (Power, AC Voltage Sense, ADC/GPIO, RS485)
 * **Orange Terminal Block (`TB2-OR` — Board Power Input):** `DC + Supply` (5–20 V DC), `Board GND`
@@ -133,9 +142,9 @@ The IPEM Plus can be powered via:
 
 All three power paths are **Schottky-diode protected** (`D10`, `D17` `RB168VAM150` on schematic `1.2606.104P` Sheet 2) before feeding the `AP63203` 3.3 V buck SMPS regulator.
 
-![IPEM Plus AC and DC Power](IPEM%20Plus%20-%20AC%20-%20DC%20Power.png)
+![IPEM Plus AC and DC Power](docs/images/IPEM%20Plus%20-%20AC%20-%20DC%20Power.png)
 
-![IPEM Plus Default Jumpers AC Power](IPEM%20Plus%20-%20Default%20Jumpers%20AC%20Power.png)
+![IPEM Plus Default Jumpers AC Power](docs/images/IPEM%20Plus%20-%20Default%20Jumpers%20AC%20Power.png)
 
 ---
 
@@ -150,39 +159,39 @@ Ensure all **2 mm jumpers** are fitted according to your mains installation (ful
 | **Three Phase** (3P3W / 3P4W) | 3 transformers: L1 → `AC_V1`, L2 → `AC_V2`, L3 → `AC_V3`, returns → `Board GND` | **NOT fitted** | **NOT fitted** |
 
 ### Single Phase Jumpers
-![Single Phase Voltage Jumpers](IPEM%20Plus%20-%20Default%20Jumpers%20Single%20Phase%20Voltage.png)
+![Single Phase Voltage Jumpers](docs/images/IPEM%20Plus%20-%20Default%20Jumpers%20Single%20Phase%20Voltage.png)
 
 ### Dual / Split Phase Jumpers
-![Split Phase Voltage Jumpers](IPEM%20Plus%20-%20Default%20Jumpers%20Split%20Phase%20Voltage.png)
+![Split Phase Voltage Jumpers](docs/images/IPEM%20Plus%20-%20Default%20Jumpers%20Split%20Phase%20Voltage.png)
 
 ### Three Phase Jumpers
-![Three Phase Voltage Jumpers](IPEM%20Plus%20-%20Default%20Jumpers%20Three%20Phase%20Voltage.png)
+![Three Phase Voltage Jumpers](docs/images/IPEM%20Plus%20-%20Default%20Jumpers%20Three%20Phase%20Voltage.png)
 
 ---
 
 ## 7. AC Current Sensors (CT Clamps & Rogowski Coils)
 
-![IPEM Plus Current Monitoring Options](IPEM%20Plus%20-%20Current%20Monitoring.png)
+![IPEM Plus Current Monitoring Options](docs/images/IPEM%20Plus%20-%20Current%20Monitoring.png)
 
 Clamp each current sensor around a **single live conductor** (never around both Live and Neutral together) and wire its leads to the `P` and `N` screw terminals for Channels `1`–`3` (and optionally Neutral `4`).
 
-![CT Clamp Connected to Consumer Unit Tails](IPEM%20Plus%20CT%20Clamp%20connected%20to%20Consumer%20Unit%20Tails.jpg)
+![CT Clamp Connected to Consumer Unit Tails](docs/images/IPEM%20Plus%20CT%20Clamp%20connected%20to%20Consumer%20Unit%20Tails.jpg)
 
 Each of the 4 channels has a bank of 3-pin jumpers (`CT` vs. `RCT`) next to the screw terminals:
 
 ### Option A: CT Current Clamps (Default)
-* **Supported example:** Current-output CT such as YHDC `SCT013-000` (0–100 A / 0–50 mA, 1:2000 ratio, built-in TVS protection diode; see [`YHDC SCT013 CT Current Clamp Datasheet.pdf`](YHDC%20SCT013%20CT%20Current%20Clamp%20Datasheet.pdf)).
+* **Supported example:** Current-output CT such as YHDC `SCT013-000` (0–100 A / 0–50 mA, 1:2000 ratio, built-in TVS protection diode; see [`YHDC SCT013 CT Current Clamp Datasheet.pdf`](docs/datasheets/YHDC%20SCT013%20CT%20Current%20Clamp%20Datasheet.pdf)).
 * **Jumper position:** Fit jumpers on the **Top Pins (`CT`)** (`1–2`).
 * **Hardware behavior:** Switches onboard **2.4 Ω** (`2R4`) burden resistors across the differential input legs to convert CT secondary current into a differential AC voltage.
 
-![Configuration for CT Current Clamps](IPEM%20Plus%20-%20Default%20Jumpers%20CT%20Current%20Clamps.png)
+![Configuration for CT Current Clamps](docs/images/IPEM%20Plus%20-%20Default%20Jumpers%20CT%20Current%20Clamps.png)
 
 ### Option B: Rogowski Coils (`di/dt` Current Sensors)
-* **Supported examples:** Pulse Electronics `PA3202NL` (`416 µV/A` @ 50 Hz, `500 µV/A` @ 60 Hz; see [`PA320xNL_Series_DS.pdf`](PA320xNL_Series_DS.pdf)), `MRC-16/24/36` ([`Rogowski MRC 16 24 36 Datasheet.pdf`](Rogowski%20MRC%2016%2024%2036%20Datasheet.pdf)), `ESCT-RC24`. Ideal for high currents (~30 A to ~300 kA+).
+* **Supported examples:** Pulse Electronics `PA3202NL` (`416 µV/A` @ 50 Hz, `500 µV/A` @ 60 Hz; see [`PA320xNL_Series_DS.pdf`](docs/datasheets/PA320xNL_Series_DS.pdf)), `MRC-16/24/36` ([`Rogowski MRC 16 24 36 Datasheet.pdf`](docs/datasheets/Rogowski%20MRC%2016%2024%2036%20Datasheet.pdf)), `ESCT-RC24`. Ideal for high currents (~30 A to ~300 kA+).
 * **Jumper position:** Fit jumpers on the **Bottom Pins (`RCT`)** (`2–3`).
 * **Hardware & firmware behavior:** Bypasses the 2.4 Ω burden resistors so the Rogowski `di/dt` voltage feeds directly into the RC filter and ATM90E36A pins. In firmware, enable the ATM90E36A's internal `di/dt` integrator by setting `didtEn` (bit 10) in register `MMode0` (`0x33`).
 
-![Configuration for Rogowski Coils](IPEM%20Plus%20-%20Default%20Jumpers%20Rogowski%20Coils.png)
+![Configuration for Rogowski Coils](docs/images/IPEM%20Plus%20-%20Default%20Jumpers%20Rogowski%20Coils.png)
 
 ---
 
@@ -190,7 +199,7 @@ Each of the 4 channels has a bank of 3-pin jumpers (`CT` vs. `RCT`) next to the 
 
 AC measurement happens in three stages: **Analog Front-End Attenuation**, **ATM90E36A ADC Sampling & DSP**, and **ESP32-C5 SPI/DMA Readout**.
 
-![ATM90E36A Block Diagram](ATM90E36A%20Block%20Diagram.png)
+![ATM90E36A Block Diagram](docs/images/ATM90E36A%20Block%20Diagram.png)
 
 ### Stage 1: Analog Front-End (Signal Conditioning)
 From Sheet 2 of schematic `1.2606.104P`:
@@ -200,12 +209,12 @@ From Sheet 2 of schematic `1.2606.104P`:
 
 ### Stage 2: 7-Channel Sigma-Delta ADCs & Embedded DSP (`ATM90E36A`)
 * **Power Mode (`PM0`, `PM1`):** Default jumpers on the lower pins set `PM1:PM0 = 11` (**Normal Mode**), activating all ADCs, DSP, metering, and DFT blocks.
-  ![ATM90E36 Power Modes](IPEM%20Plus%20-%20Default%20Jumpers%20ATM90E36%20Power%20Modes.png)
+  ![ATM90E36 Power Modes](docs/images/IPEM%20Plus%20-%20Default%20Jumpers%20ATM90E36%20Power%20Modes.png)
 * **Sampling:** Driven by a **16.384 MHz** crystal and **1.2 V** internal reference, **7 independent 2nd-order sigma-delta ADCs** simultaneously sample all 3 voltage and 4 current channels at **8 kHz** (2 kHz bandwidth).
 * **DSP Calculations:** Averages measurements over 16 phase-voltage cycles (~320 ms at 50 Hz, ~3 Hz update rate) and integrates instantaneous power at 1 MHz for energy metering.
 
 #### Key ATM90E36A Registers & IPEM Plus Defaults
-Compiled from [`IPEM Plus ATM90E36 Registers.pdf`](IPEM%20Plus%20ATM90E36%20Registers.pdf) and [`Atmel M90E36A Datasheet (Annotated).pdf`](Atmel%20M90E36A%20Datasheet%20%28Annotated%29.pdf):
+Compiled from [`IPEM Plus ATM90E36 Registers.pdf`](docs/datasheets/IPEM%20Plus%20ATM90E36%20Registers.pdf) and [`Atmel M90E36A Datasheet (Annotated).pdf`](docs/datasheets/Atmel%20M90E36A%20Datasheet%20%28Annotated%29.pdf):
 
 | Register Group | Address(es) | Name(s) | Function / Scale / IPEM Plus Default |
 | :--- | :--- | :--- | :--- |
@@ -222,9 +231,9 @@ Compiled from [`IPEM Plus ATM90E36 Registers.pdf`](IPEM%20Plus%20ATM90E36%20Regi
 ### Stage 3: ESP32-C5 Readout via SPI (or DMA)
 With the `DMA | SPI` jumper in its default **SPI** position (`DMA_CTRL` low), the ATM90E36A operates as a 4-wire **SPI Slave** (up to 1.2 Mbps) connected to the ESP32-C5:
 
-![ATM90E36 DMA SPI Control](IPEM%20Plus%20-%20Default%20Jumpers%20ATM90E36%20DMA%20SPI%20Control.png)
+![ATM90E36 DMA SPI Control](docs/images/IPEM%20Plus%20-%20Default%20Jumpers%20ATM90E36%20DMA%20SPI%20Control.png)
 
-![IPEM Plus Pin Matrix](IPEM%20Plus%20Pin%20Matrix.png)
+![IPEM Plus Pin Matrix](docs/images/IPEM%20Plus%20Pin%20Matrix.png)
 
 * **SPI Pin Mapping (ESP32-C5 ↔ ATM90E36A):**
   * `GPIO10` → `SPI-CLK` (`SCLK`)
@@ -239,10 +248,10 @@ With the `DMA | SPI` jumper in its default **SPI** position (`DMA_CTRL` low), th
 ## 9. Production Schematics (`1.2606.104P`)
 
 ### Sheet 1: ESP32-C5 MCU, LoRa SX1262, RS485, ADC, Expansion & USB
-![IPEM Plus Schematic Page 1](IPEM%20Plus%20ESP32-C5%20SX1262%20E22-900M22S%20LoRa%201.2606.104P%20Schematic%20pg1.png)
+![IPEM Plus Schematic Page 1](docs/images/IPEM%20Plus%20ESP32-C5%20SX1262%20E22-900M22S%20LoRa%201.2606.104P%20Schematic%20pg1.png)
 
 ### Sheet 2: ATM90E36A Polyphase Metering, Current/Voltage Inputs & Power SMPS
-![IPEM Plus Schematic Page 2](IPEM%20Plus%20ESP32-C5%20SX1262%20E22-900M22S%20LoRa%201.2606.104P%20Schematic%20pg2.png)
+![IPEM Plus Schematic Page 2](docs/images/IPEM%20Plus%20ESP32-C5%20SX1262%20E22-900M22S%20LoRa%201.2606.104P%20Schematic%20pg2.png)
 
 ---
 
