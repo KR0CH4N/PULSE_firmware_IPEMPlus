@@ -20,18 +20,33 @@ Development and bring-up firmware for the **DitroniX IPEM Plus** (`ESP32-C5` / `
 
 ## 1. Firmware Overview (FliX Lite)
 
-This release of **FliX Lite** (`v260703`) tests the **IPEM Plus** core GPIOs and **ATM90E36A** metering registers and serves as the factory baseline test prior to shipping. It can be used as-is for hardware bring-up or as a starting point for custom IoT firmware.
+This release of **FliX Lite** (`v260703`) is an Arduino/PlatformIO bring-up and diagnostic firmware for the **IPEM Plus** (`ESP32-C5` + `ATM90E36A`) used as the factory baseline test prior to shipping. It verifies core GPIOs, I2C peripherals, RS485 TX, RGB/OLED indicators, and ATM90E36A metering registers, and can be used as a starting point for custom IoT firmware.
 
-* **Power-Up & Peripherals:** Cycles onboard status LEDs (`OPTO_OUT`, `GPO_PWM`, `USER_LED`, `ENLP`) and initializes an I2C OLED display automatically if detected during the I2C scan.
-* **ATM90E36A Metering Readout:** Reads and prints Voltage, Current (`CT1`–`CT3`, `CTN`), Active/Reactive/Apparent Power, Power Factor, Phase Angle, Harmonics, Chip Temperature, and Mains Frequency over USB Serial (`115200` baud).
-* **RS485 Output:** Transmits voltage, current, and test strings over `Serial1` (`9600` baud).
-* **LoRa SX1262 Safety:** LoRa configuration and transmission are intentionally disabled in this firmware to protect the RF power amplifier (PA) when running without an antenna. See the [GitHub Code Folder](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/tree/main/Code) for dedicated LoRa examples.
+### Project Structure
+* [`src/main.cpp`](src/main.cpp) — `setup()`, `loop()`, and `DisplayRegisters()` formatting/output logic.
+* [`include/Hardware.h`](include/Hardware.h) — User configuration switches, ATM90E3x calibration constants, GPIO pin definitions, I2C bus scanner (`ScanI2CBus()`), OLED helpers (`GyverOLED`), WS2812B RGB test (`RGB_Test()`), noise squelch filter (`NoiseFilterSquelch()`), and startup report (`ConfigureBoard()`, `DisplayBoardConfiguration()`).
+* [`include/ATM90E3x.h`](include/ATM90E3x.h) & [`src/ATM90E3x.cpp`](src/ATM90E3x.cpp) — SPI driver (`200 kHz`, `SPI_MODE3`, `MSBFIRST`) supporting `ATM90E36_DEVICE` (selected by default via `ATM90DEVICE`) and `ATM90E32_DEVICE`.
+* [`Example Output E36.md`](Example%20Output%20E36.md) — Sample USB Serial and RS485 output capture from a ~300 W resistive load test.
 
-### Baseline Test Setup
-* **Board:** IPEM Plus (with or without an I2C OLED attached).
-* **Current Sensors:** 1–3 CT clamps on Inputs `1`–`3` around a single-phase live conductor (baseline: **YHDC SCT013-000 100 A / 50 mA**).
-* **Voltage Reference:** Isolated bell transformer (e.g., DAT01A on the 12 V AC tap, outputting ~18–19 V RMS AC) with **Single Phase jumpers** fitted so `AC_V1` bridges across `V2` and `V3`.
-* **Test Load:** Known resistive load (e.g., 300 W).
+### Startup Sequence (`setup()`)
+1. **Serial & RS485 Init:** Opens USB `Serial` at `115200` baud (`8N1`) and RS485 `Serial1` at `9600` baud (`RXLP = GPIO1`, `TXLP = GPIO0`, `ENLP = GPIO23`).
+2. **Board & I2C Auto-Config (`ConfigureBoard()`):** Configures `User_Button` (`GPIO28`, `INPUT_PULLUP`) and outputs (`OPTO_OUT = GPIO25`, `GPO_PWM = GPIO26`, `USER_LED = GPIO14`, `ENLP = GPIO23`), initializes I2C (`SDA = GPIO2`, `SCL = GPIO3`), and scans `0x01–0x7E` to report attached devices (such as `ADS1115`, `TMP102`, `EEPROM`, `DS3231SN`, and OLED at `0x3C`/`0x3D`, which auto-enables `OLED_Enabled`). Prints the ESP32-C5 eFuse MAC Serial ID, firmware version (`260703`), and `LocationName` (`"Test"`).
+3. **RGB LED Self-Test (`RGB_Test()`):** Cycles the onboard WS2812B NeoPixel (`GPIO27`) through Red → Green → Blue → White → Off (`100 ms` steps).
+4. **ATM90E36A Init (`eic.begin(...)`):** Connects over SPI (`SCLK = GPIO10`, `MISO = GPIO9`, `MOSI = GPIO8`, `CS_ATM = GPIO7`), soft-resets the chip, writes default 50 Hz calibration gains (`LineFreq = 389`, `PGAGain = 0x5555`, `VoltageGain1–3 = 20200`, `CurrentGainCT1–3 = 33500`, `IgainN = 0xFD7F`), prints `SysStatus0/1` and `MeterStatus0/1` (flagging an error if `SysStatus0` reads `0x0000` or `0xFFFF`), and outputs an initial register snapshot.
+
+### Continuous Loop (`loop()`)
+* **RS485 Output (`Serial1`, `9600` baud):** Transmits `LineVoltage1`, `LineCurrentCT1`, and `"Hello World - Test"` each cycle.
+* **GPIO & Status LED Pulse Test:** Pulses `OPTO_OUT` (`GPIO25`), `GPO_PWM` (`GPIO26`), `USER_LED` (`GPIO14`, active-low), and `ENLP` (`GPIO23`, active-low) for `50 ms` each.
+* **ATM90E36A Metering Readout (`EnableBasicLoop = true`):** Reads and prints noise-squelched values over USB Serial every `LoopDelay` (`1 s` default):
+  * *Top-Level View (`EnableTopLevelView = true`, default):* Mains RMS Voltage (`V1–V3` + average or split total), RMS Current (`CT1–CT3`, `CTN`, total), Calculated Total Power (`V×I`), Chip Temperature (°C), and Mains Frequency (Hz).
+  * *Full View (`EnableTopLevelView = false`):* Adds Active Power (`CT1–CT3` & total with Import/Export tagging), Reactive Power, Apparent Power, Power Factor, Phase Angle, Voltage Harmonics (`THDNU`), and Current Harmonics (`THDNI`).
+* **Optional OLED Readout (`EnableOLEDLoop = true`):** When an I2C OLED (`SSD1306_128x32` default in `include/Hardware.h`) is detected, cycles through `CT1–CT3` showing `LineVoltage1`, active power in Watts, and `Impt`/`Expt`/`Zero` direction (or `"Please Chk Line Volts"` if voltage ≤ 80 V).
+* **LoRa SX1262 Safety:** LoRa configuration and transmission are intentionally omitted from this firmware to protect the RF power amplifier (PA) when running without an antenna. See the [GitHub Code Folder](https://github.com/DitroniX/IPEM-Plus-ESP32-C5-LoRa-LoRaWAN-IoT-Mains-Power-Energy-Monitor/tree/main/Code) for dedicated LoRa examples.
+
+### Default Metering & Baseline Test Setup
+* **Phase Mode (`include/ATM90E3x.h`):** Ships with `ATM_SINGLEVOLTAGE = false` and `ATM_SPLITPHASE = false` (multi-channel `V1–V3` readout). Set `ATM_SINGLEVOLTAGE = true` for single-phase bridged voltage calculations, or `ATM_SPLITPHASE = true` for USA 120/240 V split-phase.
+* **Calibration Baseline (`include/Hardware.h`):** Tuned for 50 Hz mains (`LineFreq = 389`; use `4485` for 60 Hz), an isolated **Greenbrook DAT01A** bell transformer on the 12 V AC tap (~18–19 V RMS AC, `VoltageGain = 20200` for 240 V / `9700` for 120 V), and **YHDC SCT013-000** (`100 A / 50 mA`) CT clamps (`CurrentGain = 33500`).
+* **Test Load:** Known resistive load (e.g., 300 W) on `CT1`–`CT3` around a single live conductor.
 
 ---
 
