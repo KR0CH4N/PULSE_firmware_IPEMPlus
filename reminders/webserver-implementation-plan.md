@@ -59,7 +59,7 @@ if (millis() > deadlineMs)              // WRONG — breaks after ~49.7 days
 
 ### 2.2 Error reporting
 
-Every path that returns `false` records a short, user-displayable reason in `lastError` *before* returning. The setup page reads it through `getLastError()` and shows it verbatim, so `Serial.println()` alone is not enough — the user holding a phone never sees Serial. Clear `lastError` on success.
+Every failed operation records a short, user-displayable reason; `Serial.println()` alone is not enough because the user holding a phone never sees Serial. The current API has one `lastError` string, so successful operations must not erase another operation's still-relevant error. If the UI needs to report connection and scan errors independently, add separate error fields or an error category rather than letting frequent scan polling overwrite the connection result.
 
 ### 2.3 Single-task ownership
 
@@ -67,11 +67,11 @@ Every path that returns `false` records a short, user-displayable reason in `las
 
 ### 2.4 One source of truth for the AP address
 
-`startAccessPoint()` is the only place the setup IP is written. Everything else — the DNS responder, every captive-portal `302`, `WebPortal`'s `onNotFound` — reads `WiFi.softAPIP()`. Hardcoding the address in a second place is how the current `192.168.4.1` / `192.168.5.1` split happened (see §8).
+The selected setup IP is **`192.168.5.1`**. `startAccessPoint()` is the only place that configures it. The DNS responder and every captive-portal redirect must read `WiFi.softAPIP()` (exposed to `WebPortal` through `getApIP()`); do not duplicate the literal elsewhere.
 
 ### 2.5 Async scan return values are counter-intuitive
 
-`WiFi.scanNetworks(true, showHidden)` returns **`WIFI_SCAN_RUNNING` (`-1`) on success**. `WIFI_SCAN_FAILED` (`-2`) is the only failure. Writing `return WiFi.scanNetworks(...) >= 0;` is always `false` on success and makes `begin()` report a scan failure on every boot while the scan is in fact running.
+For `WiFi.scanNetworks(true, showHidden)`, `WIFI_SCAN_RUNNING` (`-1`) means the asynchronous request was accepted; `WIFI_SCAN_FAILED` (`-2`) means it could not be started. `WiFi.scanComplete()` has different meaning: `-1` means still running, a value `>= 0` is the completed result count (including zero), and `-2` means no result is currently available, such as before a scan or after a timeout. On `scanComplete() == -2`, the route should start or retry an asynchronous scan and answer `202`, with retry backoff if starts keep failing. Writing `return WiFi.scanNetworks(...) >= 0;` is always `false` on async acceptance.
 
 ---
 
@@ -133,16 +133,16 @@ Call WiFi.persistent(false) & load SSID + Password from NVS (namespace: "wifi")
 
 | Item | Problem | Fix |
 | :--- | :--- | :--- |
-| `stopCaptivePortal()` | Defined `bool`, declared `void` — does not compile. | Fixed: definition is now `void`. |
-| `startScan()` | Declared but never defined; `begin()` already calls it. | Implement per §2.5. |
-| `startCaptivePortal()` | `bool` return with an empty body; `begin()` branches on a garbage value. | Implement. |
+| `stopCaptivePortal()` | Definition and declaration return types differed. | Fixed: definition is now `void`. |
+| `startScan()` | `begin()` calls it and its asynchronous implementation now exists. | Implemented; verify it with the firmware build. |
+| `startCaptivePortal()` | `bool` return with an empty body; `begin()` branches on an undefined return value. | Implement DNS startup and return its real success result. |
 | `getScannedNetworkEncryption()` | Returns `bool`. Both values are meaningful, so "invalid index" cannot be reported — the guide's requirement is unsatisfiable as declared. | Widen to `int8_t`: `-1` invalid, `0` open, `1` secure. |
-| `getScannedNetwork*()` ×4 | All `const`, so none can record `lastError`, yet all four guides said to "report explicitly". | Commit to documented sentinels (`""`, `0`, `-1`) and drop the `const` conflict. |
+| `getScannedNetwork*()` ×4 | Getters are `const`; they should not mutate `lastError`. | Keep them side-effect-free and use documented sentinels; callers validate scan state before reading. |
 | `getStatus()` | Ambiguous in `AP_STA`, where two interfaces are up with two IPs. `mode` also drifts from the driver during auto-reconnect. | Reconcile `mode` against `isConnected()`; pick the reported interface by mode. |
-| *(missing)* `getApIP()` | `WebPortal` needs the AP address while in STA mode to build captive redirects; the status snapshot cannot carry both. | Add it. |
+| *(missing)* `getApIP()` | `WebPortal` needs the AP address while in STA mode to build captive redirects; the status snapshot cannot carry both. | Add it and return `WiFi.softAPIP()` (the selected address is `192.168.5.1`). |
 | `connectToRouter()`, `scanNetworks()` | Public blocking variants of methods that already have async versions — a 15 s stall if ever called from a handler. No existing callers. | Make both private, or delete `scanNetworks()`. |
 | `Preferences` member | Held for the object's lifetime while every credential guide says open/close per transaction. | Use a local `Preferences` in each of the four credential methods. |
-| Missing private state | Guides reference `lastError`, pending-connect fields, reboot/grace/retry timers, and a scan flag. None exist. | See the `REQUIRED PRIVATE STATE` block in `NetworkManager.cpp`. |
+| Private state | Error, pending-connect, reboot, AP-grace, and retry fields are now present in the header; a separate scan flag was intentionally omitted because the Wi-Fi driver reports scan state. | Verify the declared state against the implementation as methods are completed. |
 | Copy semantics | Owns a `DNSServer` and an NVS handle. | `= delete` copy constructor and copy assignment. |
 
 ---
@@ -188,7 +188,7 @@ FreeRTOS Task (WebServer / Wi-Fi)           DitroniX loop() (unchanged)
 
 ## 8. Open Design Decisions (To Confirm Before Coding)
 
-- [ ] **Offline AP IP — ACTIVE CONFLICT.** `startAccessPoint()` configures **`192.168.5.1`**; this document and every captive-portal redirect previously assumed **`192.168.4.1`**. Pick one. Once picked, only `startAccessPoint()` names it and everything else reads `WiFi.softAPIP()` (§2.4). Verification steps below say "the AP subnet" rather than a literal for this reason.
+- [x] **Offline AP IP:** Use `192.168.5.1`. `startAccessPoint()` configures it; DNS and redirects must read `WiFi.softAPIP()` (§2.4).
 - [ ] **Setup SSID:** Confirm `IPEM-Plus-XXXX` — open setup hotspot *(recommended for smooth captive portal UX)* vs. static password. If open, delete the unused `apPassword` member.
 - [ ] **MAC source for the SSID suffix:** `WiFi.macAddress()` (station, current) vs. `WiFi.softAPmacAddress()`. They differ, so the suffix will not match the AP MAC a user sees in a Wi-Fi scanner. Only matters if the board gets a printed label.
 - [ ] **Post-Connect AP Behavior:** Turn off offline hotspot after a 5–10 s grace period once connected to the router, with automatic fallback + periodic STA retry *(recommended)* vs. keep `AP+STA` always on.
@@ -208,14 +208,14 @@ Execute in strict order—each step compiles and has a concrete verification che
 ### Phase 1 — Offline AP Mode & Web Server Bring-Up
 1. - [ ] **Finalize [`include/NetworkManager.h`](../include/NetworkManager.h)**
    - Public API: async scan methods (`startScan()`, `getScanCount()`, `clearScanResults()`, `getScannedNetworkChannel()`), deferred transitions (`requestConnect()`, `requestReboot()`), plus `getApSSID()`, `getApIP()` and `getLastError()`.
-   - **Private state** — the part that actually makes the above work, and the part currently missing: `lastError`; `pendingSSID` / `pendingPassword` / `pendingTimeoutMs` / `connectStartMs` / `connectPending`; `rebootArmedMs` / `rebootDelayMs` / `rebootArmed`; `apShutdownArmedMs` / `apShutdownArmed`; `lastRetryMs`; `scanInFlight`.
+   - **Private state** — `lastError`; pending-connect fields; reboot/grace/retry timers are already declared. Verify they match the API and implementation as each method is completed. No separate scan flag is needed when the Wi-Fi driver is the source of scan state.
    - Apply every correction in §5: widen `getScannedNetworkEncryption()` to `int8_t`, make the blocking variants private, drop the `Preferences` member, drop the `= 28` constructor default, `= delete` the copy operations.
    - Keep zero `#include <Hardware.h>` dependency.
    - *Verify:* Header compiles cleanly when included from `src/main.cpp`.
 2. - [ ] **Implement Offline AP + Captive Portal DNS in `src/NetworkManager.cpp`**
-   - Fix the three build errors first: `stopCaptivePortal()`'s return type *(done)*, the undefined `startScan()`, and `startCaptivePortal()`'s empty `bool` body.
-   - `begin()`: add `pinMode(resetButtonPin, INPUT_PULLUP)`, and **put the credential branch in now with the STA path stubbed**, so Phase 2 step 3 fills a hole instead of rewriting a verified method. Stop treating a DNS failure as fatal.
-   - `loop()`: implement all six ordered responsibilities from its guide — deferred reboot, DNS pump, reset button, pending connect, AP grace period, blackout retry. The last three are new to this revision of the plan.
+   - Fix the malformed `NetworkManager.h` include and implement the still-empty `startCaptivePortal()` method. `startScan()` and the `stopCaptivePortal()` return type have already been addressed in source.
+   - `begin()`: add `pinMode(resetButtonPin, INPUT_PULLUP)` before reset polling. Keep the AP running if captive DNS fails; report the DNS error but do not make the board unreachable.
+   - `loop()`: implement its ordered responsibilities from the source guide — deferred reboot, DNS pump, reset button, queued-connect start and monitoring, AP grace period, recovery after AP shutdown, and blackout retry.
    - Start `network` from a FreeRTOS task in `src/main.cpp` (`setup()`) with the §6 task parameters.
    - *Verify:* Flash, join `IPEM-Plus-XXXX`, and confirm the client gets an address on the AP subnet while DitroniX's existing Serial output continues normally.
 3. - [ ] **Create `include/WebPortal.h` + `src/WebPortal.cpp` with status & captive portal routes**
@@ -223,7 +223,7 @@ Execute in strict order—each step compiles and has a concrete verification che
    - Call `portal.begin()` and `portal.loop()` inside the FreeRTOS task — never from the Arduino loop (§2.3).
    - *Verify:* Join `IPEM-Plus-XXXX`, open `/api/wifi/status` on the AP address, and confirm valid JSON.
 4. - [ ] **Add async `GET /api/wifi/scan`**
-   - Wrap `getScanCount()`: return `202` `{"scanning":true}` on `-1`, `200` with `[{ssid, rssi, secure, channel}]` on `>= 0`, then `clearScanResults()`. Treat `-2` as an error, not an empty list.
+   - Wrap `getScanCount()`: return `202` `{"scanning":true}` on `-1`; return `200` with `[{ssid, rssi, secure, channel}]` on `>= 0`, then call `clearScanResults()`. On `-2`, start or retry an async scan and return `202`; rate-limit retries if scan starts repeatedly fail.
    - *Verify:* Hit the scan route and confirm nearby 2.4 GHz / 5 GHz routers appear without dropping the AP connection. A brief stutter is expected (§3).
 5. - [ ] **Create `include/WifiSetupHtml.h` (`PROGMEM`) and wire `GET /`**
    - Embed a minimal HTML/CSS/JS form (`R"rawliteral(...)rawliteral"`) that fetches `/api/wifi/status`, polls `/api/wifi/scan`, lists clickable routers, and submits SSID/password.

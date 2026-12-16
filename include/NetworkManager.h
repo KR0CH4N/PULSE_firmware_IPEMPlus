@@ -77,6 +77,23 @@ class NetworkManager // Declares the class that owns the network-management stat
     bool captivePortalStarted = false; // Tracks whether the captive-portal DNS server has started.
     bool mdnsStarted = false; // Tracks whether the mDNS service has started.
 
+    String lastError; // Most recent user-displayable failure reason, returned by getLastError().
+
+    String pendingSSID; // SSID awaiting the connection attempt queued by requestConnect().
+    String pendingPassword; // Password awaiting the connection attempt queued by requestConnect().
+    uint32_t pendingTimeoutMs = 0; // Timeout allowed for the pending connection attempt.
+    uint32_t connectStartMs = 0; // Millisecond timestamp when the current attempt began.
+    bool connectPending = false; // Tracks whether a queued connection attempt awaits loop().
+
+    uint32_t rebootArmedMs = 0; // Millisecond timestamp when the deferred reboot was armed.
+    uint32_t rebootDelayMs = 0; // Delay to wait before calling ESP.restart().
+    bool rebootArmed = false; // Tracks whether a deferred reboot is scheduled.
+
+    uint32_t apShutdownArmedMs = 0; // Millisecond timestamp when the access-point grace period began.
+    bool apShutdownArmed = false; // Tracks whether the access point is due to shut down.
+
+    uint32_t lastRetryMs = 0; // Millisecond timestamp of the last blackout station retry.
+
     DNSServer dnsServer; // Handles DNS queries while clients use the setup access point.
     Preferences preferences; // Reads and writes saved Wi-Fi credentials in ESP32 NVS.
     NetworkManagerMode mode = NetworkManagerMode::Idle; // Stores the manager's current high-level network state.

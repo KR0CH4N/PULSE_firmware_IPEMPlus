@@ -4,7 +4,7 @@
 #include <Preferences.h> // Provides access to ESP32 non-volatile storage for saved Wi-Fi credentials.
 #include <WiFi.h>       // Provides Wi-Fi interfaces and types used by the network manager.
 
-#include "NetworkManager.h"
+#include <"NetworkManager.h">
 
 // ============================================================================
 // FILE-WIDE IMPLEMENTATION CONVENTIONS
@@ -19,10 +19,11 @@
 //   run for months, so the wrong form will eventually stall a deferred reboot,
 //   a reset hold, a connect timeout, an AP grace period, or a blackout retry.
 //
-// ERRORS: every path that returns false first records a short, user-displayable
-//   reason in lastError (for example "AP start failed"). The setup page reads it
-//   through getLastError(), so Serial.println() alone is not enough. Clear
-//   lastError when an operation succeeds.
+// ERRORS: every failure records a short, user-displayable reason in lastError;
+//   Serial.println() alone is not enough. A successful operation clears only
+//   the error it owns. Since lastError is a single shared string, keep scan
+//   failures from overwriting or clearing connection failures; use separate
+//   error fields if the UI needs to display both categories independently.
 //
 // THREADING: this class has no internal locking. Every method must be called
 //   from the single FreeRTOS network task created in main.cpp. getStatus() and
@@ -34,8 +35,9 @@
 //   answer and the HTTP redirects cannot drift from the configured address.
 //
 // ============================================================================
-// REQUIRED PRIVATE STATE - still to be added to NetworkManager.h
-// The guides below reference these fields; none of them exist yet.
+// PRIVATE STATE - now declared in NetworkManager.h
+// The guides below reference these fields. All are present as of the startScan()
+// implementation; the list is kept here as a map of what each one is for.
 // ============================================================================
 //   String   lastError;                // Most recent user-displayable failure.
 //   String   pendingSSID;              // SSID awaiting a connection attempt.
@@ -49,18 +51,19 @@
 //   uint32_t apShutdownArmedMs = 0;    // millis() when the grace period began.
 //   bool     apShutdownArmed = false;  // Whether the AP is due to shut down.
 //   uint32_t lastRetryMs = 0;          // millis() of the last blackout retry.
-//   bool     scanInFlight = false;     // Whether an async scan has been started.
+// Deliberately absent: a scanInFlight flag. WiFi.scanComplete() already reports
+// running / complete / none from the driver, and a cached copy can only lag it.
 //
 // ============================================================================
-// PENDING HEADER CHANGES - decide these before implementing the methods below
+// PENDING HEADER CHANGES - apply these before implementing the dependent methods
 // ============================================================================
-//   1. getScannedNetworkEncryption() returns bool, which has no spare value for
-//      "invalid index". Widen it to int8_t (-1 invalid, 0 open, 1 secure).
-//   2. Add getApIP() so WebPortal can build captive-portal redirects without
-//      hardcoding an address.
-//   3. The four getScannedNetwork*() methods are const and therefore cannot
-//      record lastError. Either drop const, or commit to pure sentinel returns
-//      (the guides below assume sentinels).
+//   1. getScannedNetworkEncryption() returns bool, which cannot distinguish an
+//      invalid index from an open network. Widen it to int8_t (-1 invalid,
+//      0 open, 1 secure), or require callers to validate indexes first.
+//   2. Add getApIP() so WebPortal can obtain WiFi.softAPIP() without duplicating
+//      the address configured by startAccessPoint().
+//   3. Keep the four const scan getters side-effect-free and use documented
+//      sentinel values for invalid indexes; they should not write lastError.
 //   4. Make connectToRouter() and scanNetworks() private. Both block for
 //      seconds and would stall the web server if called from a route handler.
 //   5. Remove the Preferences member. It is meant to be opened and closed around
@@ -151,62 +154,58 @@ bool NetworkManager::begin(uint32_t stationTimeoutMs)
 }
 
 // Guide for implementing NetworkManager::loop():
-// This method carries the whole state machine. Run these steps in this order on
-// every pass. Never block and never wait on a result.
+// Run each step on every pass without waiting for Wi-Fi or DNS operations.
 //
-// 1. DEFERRED REBOOT. If rebootArmed and millis() - rebootArmedMs >= rebootDelayMs,
-//    call ESP.restart(). It does not return, so nothing below runs. Checking it
-//    first keeps a scheduled reboot from being delayed by the other steps.
+// 1. DEFERRED REBOOT. If rebootArmed and millis() - rebootArmedMs >=
+//    rebootDelayMs, call ESP.restart() and return.
 //
-// 2. CAPTIVE-PORTAL DNS. While captivePortalStarted, call
-//    dnsServer.processNextRequest() exactly once per pass. Do not drain it in a
-//    while-loop; one request per 5 ms tick is ample and keeps the pass short.
+// 2. CAPTIVE DNS. If captivePortalStarted, call
+//    dnsServer.processNextRequest() once; do not drain requests in a loop.
 //
-// 3. RESET BUTTON. Poll resetButtonRequested(). On a confirmed hold, call
-//    clearCredentials() and requestReboot(). Act on RELEASE, not on the instant
-//    the hold time elapses - see that method's guide for why.
+// 3. RESET BUTTON. Poll resetButtonRequested(). When it reports a qualifying
+//    release, clear credentials and schedule requestReboot(). If clearing fails,
+//    keep the error and do not reboot.
 //
-// 4. PENDING CONNECT. While mode == Connecting, read WiFi.status():
-//      - WL_CONNECTED -> saveCredentials(pendingSSID, pendingPassword),
-//        startMDNS(), WiFi.setAutoReconnect(true), clear lastError,
-//        mode = Station, then arm the AP grace period
-//        (apShutdownArmedMs = millis(), apShutdownArmed = true).
-//      - millis() - connectStartMs >= pendingTimeoutMs, or a terminal status
-//        such as WL_CONNECT_FAILED / WL_NO_SSID_AVAIL -> record a specific
-//        lastError ("wrong password", "network not found", "timed out"), clear
-//        the pending fields, and set mode = AccessPoint.
-//    Keep the AP and the DNS server up for the entire attempt. The browser that
-//    submitted the form is still joined to the setup AP and has to be told the
-//    outcome either way.
+// 4. START A QUEUED CONNECTION. If connectPending is true, call WiFi.begin()
+//    with pendingSSID and pendingPassword, set connectStartMs = millis(), and
+//    clear connectPending. Do not wait for the connection to finish.
 //
-// 5. AP GRACE PERIOD. If apShutdownArmed and the grace period has elapsed and
-//    isConnected() is still true, call stopCaptivePortal(), shut the AP down with
-//    WiFi.softAPdisconnect(true), switch to WIFI_STA, and clear apShutdownArmed.
-//    If the connection dropped while the timer ran, disarm it and keep the AP -
-//    tearing it down after a failed connection strands the user with no route in.
+// 5. MONITOR THE CONNECTION. While mode == Connecting, check WiFi.status():
+//      - WL_CONNECTED: save the proven credentials; enable auto-reconnect;
+//        attempt mDNS; set mode = Station; arm the AP grace timer. A storage or
+//        mDNS failure must be reported without pretending Wi-Fi failed.
+//      - Timeout or terminal failure: record a user-facing error, clear pending
+//        connection data, return to AccessPoint mode, and keep AP/DNS available.
+//    Compare elapsed time using millis() - connectStartMs.
 //
-// 6. BLACKOUT RETRY. When mode == AccessPoint and credentials are saved, and
-//    WiFi.softAPgetStationNum() == 0, and millis() - lastRetryMs >= the retry
-//    interval, load the stored credentials and start another attempt. Never
-//    retry while a client is joined to the setup AP; the channel switch would
-//    drop them in the middle of setup.
+// 6. AP GRACE PERIOD. If the grace period elapsed and the station is still
+//    connected, stop captive DNS, shut down the AP, switch to WIFI_STA, and
+//    disarm the timer. If the station disconnected before shutdown, disarm the
+//    timer and keep the AP available.
 //
-// Keep each pass short so the FreeRTOS task yields regularly. No step here may
-// call a blocking method - that is what requestConnect() and startScan() exist for.
+// 7. RECOVERY AFTER AP SHUTDOWN. If station connectivity is lost after the AP
+//    was shut down, restore the AP and captive DNS so the user retains a setup
+//    path; update mode and report any recovery-startup errors.
+//
+// 8. BLACKOUT RETRY. When in AccessPoint mode with saved credentials, no AP
+//    clients, and the retry interval elapsed, load credentials and queue a
+//    non-blocking attempt. Update lastRetryMs when scheduling it. Do not retry
+//    while an AP client is connected.
+//
+// Keep each pass short so the FreeRTOS task can yield regularly. Do not call
+// connectToRouter() or scanNetworks() here; both methods block.
 
 void NetworkManager::loop(){
 
 }
 
 // Guide for implementing NetworkManager::startCaptivePortal():
-// 1. Call dnsServer.setErrorReplyCode(DNSReplyCode::NoError) BEFORE start().
-//    The default error reply makes some phones conclude there is no portal.
+// 1. Use WiFi.softAPIP() as the DNS response address; the configured AP address
+//    is 192.168.5.1, but do not hardcode it here.
 // 2. Start dnsServer on CaptivePortalDnsPort with "*" as the wildcard hostname.
-// 3. Answer every lookup with WiFi.softAPIP(). Do not hardcode an address here;
-//    see the AP ADDRESS convention at the top of this file.
-// 4. Set captivePortalStarted true only when dnsServer.start() returns true.
-// 5. On failure record lastError and return false. begin() keeps the AP up, so
-//    the portal stays reachable by typing the address directly.
+// 3. Set captivePortalStarted true only when dnsServer.start() succeeds.
+// 4. On failure set lastError and return false. Keep the AP running so a client
+//    can still try reaching its address directly.
 
 bool NetworkManager::startCaptivePortal(){
     
@@ -214,8 +213,6 @@ bool NetworkManager::startCaptivePortal(){
 
 
 // Guide for implementing NetworkManager::stopCaptivePortal():
-// The return type is void - NetworkManager.h declares "void stopCaptivePortal()".
-// A bool definition here does not match the declaration and will not compile.
 // 1. If captivePortalStarted is true, call dnsServer.stop().
 // 2. Set captivePortalStarted false after stopping the server.
 // 3. Must be safe to call when it was never started; do nothing in that case.
@@ -287,29 +284,25 @@ bool NetworkManager::startAccessPoint(){
 }
 
 // Guide for implementing NetworkManager::connectToRouter(const String &, const String &, uint32_t):
-// INTERNAL - make this private (PENDING HEADER CHANGES note 4). It blocks for up
-// to timeoutMs and would stall the web server if called from a route handler.
-// 1. Select station mode and start a connection using the supplied credentials.
-// 2. Wait only up to timeoutMs for the result. Poll WiFi.status() and yield with
-//    vTaskDelay() between reads rather than spinning.
-// 3. On success set mode = Station, clear lastError, and return true.
-// 4. On failure record a specific lastError and return false.
-// 5. Only begin() should call this, for the boot-time attempt where blocking is
-//    acceptable because no server is running yet. Everything else uses
-//    requestConnect().
+// INTERNAL - make this private or remove it; it blocks for up to timeoutMs and
+// must never be called from a web route or the recurring network loop.
+// 1. Select station mode, start the connection, and poll WiFi.status().
+// 2. Yield between polls and stop waiting when timeoutMs has elapsed.
+// 3. Return true and update mode on success; set lastError and return false on
+//    timeout or terminal failure.
+// 4. Use only for an intentional boot-time blocking attempt before WebPortal
+//    starts. Use requestConnect() for user-submitted credentials.
 
 // Guide for implementing NetworkManager::requestConnect(const String &, const String &, uint32_t):
-// 1. Reject the request while mode == Connecting or connectPending is true. Do
-//    not replace an attempt that is already in flight.
-// 2. Validate the SSID (1-32 characters) and the password (0 for an open
-//    network, otherwise 8-63). Record lastError and return false if invalid.
-// 3. DO NOT SAVE THE CREDENTIALS HERE. Saving happens in loop() only after
-//    WL_CONNECTED. Writing first would persist a mistyped password and make the
-//    next boot fail into AP mode with no indication why.
-// 4. Store ssid, password and timeout in the pending fields, set
-//    connectStartMs = millis(), set mode = Connecting, and return true.
-// 5. Return immediately. loop() advances the attempt while the AP stays up, so
-//    the browser keeps its connection and can be shown the result.
+// 1. Reject a request if another connection is pending or mode is Connecting.
+// 2. Validate SSID length (1-32) and password length (0 or 8-63); set lastError
+//    and return false for invalid input.
+// 3. Store credentials and timeout in the pending fields; set connectPending
+//    true and mode to Connecting. Do not set connectStartMs until loop() calls
+//    WiFi.begin(), so queue delay does not consume the connection timeout.
+// 4. Do not write credentials to NVS here. Save them only after WL_CONNECTED.
+// 5. Return immediately; loop() starts and monitors the attempt while keeping
+//    the setup AP available.
 
 // Guide for implementing NetworkManager::requestReboot(uint32_t delayMs):
 // 1. Store rebootArmedMs = millis() and rebootDelayMs = delayMs, then set
@@ -329,25 +322,21 @@ bool NetworkManager::startAccessPoint(){
 // 5. Return whether the disconnect call succeeded.
 
 // Guide for implementing NetworkManager::loadCredentials(String &ssid, String &password):
-// 1. Open a LOCAL Preferences object on namespace "wifi" read-only, not the
-//    long-lived member (PENDING HEADER CHANGES note 5).
-// 2. Read "ssid" and "password" into the output parameters.
-// 3. Always close Preferences before returning, including on failure paths.
-// 4. Return true only when the SSID is non-empty and at most 32 characters.
-// 5. Leave both outputs untouched when returning false, so a caller that
-//    ignores the return value does not act on half-populated strings.
+// 1. Open a local Preferences object on namespace "wifi" in read-only mode.
+// 2. Read both values into temporary Strings and validate them before assigning
+//    either output parameter.
+// 3. Close Preferences on every path.
+// 4. Return true only for an SSID of length 1-32 and a password of length 0 or
+//    8-63. Leave outputs unchanged when returning false.
 
 // Guide for implementing NetworkManager::saveCredentials(const String &ssid, const String &password):
-// 1. Validate first: SSID 1-32 characters, password 0 (open) or 8-63. Record
-//    lastError and return false without touching NVS if either is out of range.
-// 2. Open a local Preferences on namespace "wifi" read-write.
-// 3. Write both values and check each putString() return against the expected
-//    length. A full or worn NVS partition reports a short write rather than
-//    throwing, and silently losing the password here means the next boot cannot
-//    reconnect.
-// 4. Close Preferences and return whether both writes succeeded.
-// 5. Called from loop() after WL_CONNECTED only - never from a route handler and
-//    never before the credentials have been proven to work.
+// 1. Validate SSID length (1-32) and password length (0 or 8-63); do not write
+//    invalid input to NVS.
+// 2. Open a local Preferences object on namespace "wifi" in read-write mode.
+// 3. Store both values and check that each putString() reports the full length.
+// 4. Close Preferences on every path, set lastError if storage fails, and return
+//    whether both values were stored successfully.
+// 5. Call only after a connection succeeds; never persist unverified input.
 
 // Guide for implementing NetworkManager::clearCredentials():
 // 1. Open a local Preferences on namespace "wifi" read-write.
@@ -355,25 +344,20 @@ bool NetworkManager::startAccessPoint(){
 //    behind by an earlier firmware revision, which removing "ssid" and
 //    "password" individually would not.
 // 3. Close Preferences and return the result of clear().
-// 4. Do not reboot here. The caller decides, through requestReboot().
+// 4. Set lastError on failure. Do not reboot here; the caller schedules it.
 
 // Guide for implementing NetworkManager::hasSavedCredentials():
-// 1. Open a local Preferences on namespace "wifi" read-only.
-// 2. Read "ssid" and close Preferences immediately.
-// 3. Return true only when it is non-empty and at most 32 characters.
-// 4. Do not require a password; an open network legitimately has none, so
-//    checking for one would reject valid saved credentials.
+// 1. Use a local read-only Preferences object and inspect the saved SSID.
+// 2. Return true only for an SSID of length 1-32.
+// 3. Do not require a non-empty password; open networks legitimately have none.
+// 4. Close Preferences before returning.
 
 // Guide for implementing NetworkManager::startMDNS():
-// 1. Return false unless the station interface is connected. There is no address
-//    to advertise otherwise.
-// 2. Call MDNS.begin("ipem-plus"). Record lastError and return false on failure.
-// 3. Call MDNS.addService("http", "tcp", 80). Without it the hostname resolves
-//    but nothing advertises the web server, and some clients will not find it.
-// 4. Set mdnsStarted true only on success and return the result.
-// 5. Restart mDNS after any reconnect; the responder does not survive a drop,
-//    so ipem-plus.local goes dead after a router blackout unless loop() redoes this.
-// 6. Requires #include <ESPmDNS.h> at the top of this file.
+// 1. Return false unless the station interface is connected.
+// 2. Start the hostname "ipem-plus" and advertise HTTP/TCP port 80.
+// 3. Set mdnsStarted only after successful startup; record failures in lastError.
+// 4. Re-start mDNS after reconnect if the service no longer advertises the host.
+// 5. Add #include <ESPmDNS.h> when implementing this method.
 
 // Guide for implementing NetworkManager::stopMDNS():
 // 1. If mdnsStarted is true, call MDNS.end().
@@ -387,32 +371,73 @@ bool NetworkManager::startAccessPoint(){
 // 2. There are no existing callers; startScan() + getScanCount() replaces it.
 
 // Guide for implementing NetworkManager::startScan(bool showHidden):
-// 1. Call clearScanResults() first if a previous scan's results are still held,
-//    otherwise the new scan is refused.
-// 2. Call WiFi.scanNetworks(true, showHidden). Async mode returns immediately.
-// 3. A return of WIFI_SCAN_RUNNING (-1) means the scan was ACCEPTED.
+// 1. Return true early when WiFi.scanComplete() == WIFI_SCAN_RUNNING. Read the
+//    driver, not a cached flag.
+// 2. Call clearScanResults() before starting. It must not run while a scan is
+//    live: scanDelete() clears WIFI_SCANNING_BIT, which would hide the running
+//    scan from the core's own guard and make esp_wifi_scan_start() fail. Step 1
+//    is what prevents that.
+// 3. Call WiFi.scanNetworks(true, showHidden). Async mode returns immediately.
+// 4. A return of WIFI_SCAN_RUNNING (-1) means the scan was ACCEPTED.
 //    WIFI_SCAN_FAILED (-2) is the only failure.
 //    DO NOT write "return WiFi.scanNetworks(...) >= 0". That is always false on
 //    success and makes begin() log a scan failure on every boot while the scan
 //    is in fact running.
-// 4. Set scanInFlight = true on acceptance and return true. On WIFI_SCAN_FAILED
-//    record lastError and return false.
+// 5. On WIFI_SCAN_FAILED record lastError and return false; otherwise return
+//    true. Do NOT clear lastError on success - see the ERROR convention above.
 // 5. On ESP32-C5 a scan covers both 2.4 GHz and 5 GHz and takes noticeably
 //    longer than a single-band scan. That is exactly why this must stay async.
 
+bool NetworkManager::startScan(bool showHidden)
+{
+    if (WiFi.scanComplete() == WIFI_SCAN_RUNNING)
+    {
+        return true; // A scan is already running; report that as success.
+    }
+
+    clearScanResults(); // Release any completed results still held on the heap.
+
+    if (WiFi.scanNetworks(true, showHidden) == WIFI_SCAN_FAILED)
+    {
+        lastError = "Wi-Fi scan could not be started"; 
+        Serial.println("NetworkManager: failed to start Wi-Fi scan");
+        return false;
+    }
+
+    Serial.println("NetworkManager: Wi-Fi scan started"); // Results arrive in 2-4 s.
+    return true;
+}
+
+
+
+
 // Guide for implementing NetworkManager::getScanCount() const:
-// 1. Return WiFi.scanComplete() unchanged, so callers can tell the three cases
-//    apart: >= 0 is a finished count, -1 (WIFI_SCAN_RUNNING) is still running,
-//    -2 (WIFI_SCAN_FAILED) is a failure.
-// 2. Do not clamp negatives to 0. WebPortal needs -1 to answer the scan route
-//    with 202 {"scanning":true} instead of an empty result list.
+// 1. Return WiFi.scanComplete() unchanged:
+//      -1   -> a scan is currently running.
+//      >= 0 -> scan completed; the value is the result count, including zero.
+//      -2   -> no result is currently available, for example before a scan or
+//              after clearScanResults(); a scan timeout also returns this value.
+// 2. WebPortal should answer 202 while scanning. For -2, start or retry an
+//    asynchronous scan and answer 202 rather than returning an empty result list.
+// 3. Rate-limit retries if scan start repeatedly fails; do not launch one on
+//    every rapid HTTP poll. Keep scan retry timing separate from lastRetryMs,
+//    which is reserved for station blackout retries.
+// 4. After a successful scan response is serialized, WebPortal calls
+//    clearScanResults() to release the result buffer.
 
 // Guide for implementing NetworkManager::clearScanResults():
-// 1. Call WiFi.scanDelete() to free the stored results.
-// 2. Set scanInFlight = false.
-// 3. Call this once WebPortal has serialised a completed scan. Results live on
+// 1. Call WiFi.scanDelete() to free the stored results. It also clears both
+//    scan status bits, so afterwards getScanCount() reports WIFI_SCAN_FAILED
+//    (-2) - see that method's guide for why -2 is not an error.
+// 2. Call this once WebPortal has serialised a completed scan. Results live on
 //    the heap, and a board left polling the scan route without freeing them will
 //    fragment memory over time.
+// 3. Never call this while a scan is running; startScan()'s step 1 is the guard.
+
+void NetworkManager::clearScanResults(){
+    WiFi.scanDelete(); // Frees the heap-allocated results and clears both scan status bits.
+}
+
 
 // Guide for implementing NetworkManager::getScannedNetworkSSID(uint16_t index) const:
 // 1. Read n = WiFi.scanComplete() and treat anything < 0 as "no results".
@@ -428,9 +453,9 @@ bool NetworkManager::startAccessPoint(){
 //    it reads as "no data" without colliding with a real measurement.
 
 // Guide for implementing NetworkManager::getScannedNetworkEncryption(uint16_t index) const:
-// FIRST widen the return type in NetworkManager.h to int8_t. As declared it
-// returns bool, which has only two values and both are meaningful, so an invalid
-// index cannot be reported at all (PENDING HEADER CHANGES note 1).
+// Before implementing, widen the return type in NetworkManager.h to int8_t:
+// -1 means invalid index, 0 means open, and 1 means secured. Alternatively, keep
+// bool and require every caller to validate the index before calling.
 // 1. Read n = WiFi.scanComplete() and treat anything < 0 as "no results".
 // 2. Return -1 for an invalid index.
 // 3. Return 0 when WiFi.encryptionType(index) == WIFI_AUTH_OPEN, otherwise 1.
@@ -468,18 +493,18 @@ bool NetworkManager::startAccessPoint(){
 //    grace period has torn it down.
 
 // Guide for implementing NetworkManager::getStatus() const:
-// 1. Reconcile mode with the driver before reporting it. If mode is Station but
-//    isConnected() is false, report AccessPoint, or Connecting when an attempt is
-//    pending. Reporting a stale Station makes the setup page claim a connection
-//    the board has already lost.
-// 2. In AP_STA both interfaces are up, so choose the reported one deliberately:
-//      - Station or Connecting -> WiFi.SSID() and WiFi.localIP()
-//      - AccessPoint or Idle   -> apSSID and WiFi.softAPIP()
-// 3. Set rssi = WiFi.RSSI() only when connected. Use 0 otherwise; it is not a
-//    reachable real value, so the UI can tell it apart from a weak signal.
-// 4. WebPortal also needs the AP address while in Station mode, to build captive
-//    redirects, and this snapshot cannot carry both. Add getApIP() for that
-//    (PENDING HEADER CHANGES note 2).
+// 1. Derive the reported mode from both the driver and interface state:
+//      - station connected -> Station, unless a user connection is still pending
+//      - connection pending -> Connecting
+//      - AP active with no connection attempt -> AccessPoint
+//      - neither interface active -> Idle
+//    Do not report stale Station status after a disconnect.
+// 2. Select SSID and IP to match the reported state. In AP+STA mode, prefer the
+//    station SSID/IP only when connected; while connecting, report the setup AP
+//    SSID/IP so the client can see which network it is currently using.
+// 3. Set rssi = WiFi.RSSI() only when station-connected; otherwise use 0.
+// 4. WebPortal also needs the AP address while in Station mode. Add getApIP()
+//    to the header and return WiFi.softAPIP() rather than duplicating 192.168.5.1.
 
 // Guide for implementing NetworkManager::clearCredentialsAndReboot():
 // 1. Call clearCredentials(). If it fails, record lastError and return WITHOUT
