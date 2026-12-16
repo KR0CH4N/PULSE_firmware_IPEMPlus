@@ -15,6 +15,7 @@
 #include <driver/adc.h>
 #include <ATM90E3x.h>
 #include <Hardware.h>
+#include <NetworkManager.h>
 
 // USER VARIABLES / DEFINES / STATIC / STRUCTURES / CONSTANTS -> Moved to IPEM_Hardware
 
@@ -423,6 +424,26 @@ void setup()
   // Initialise UART
   Serial.begin(115200, SERIAL_8N1); // 115200
   // Serial.begin();
+
+  // Guide for adding the background NetworkManager task:
+  // 1. Declare one NetworkManager instance and its task function at file scope.
+  //    Pass User_Button to the constructor explicitly; do not rely on a default.
+  // 2. In the task function, call network.begin() once, then repeatedly call
+  //    network.loop(). If begin() returns false, log network.getLastError() and
+  //    retry with a backoff - do not fall through to loop() on a manager whose
+  //    access point never came up.
+  // 3. Pause the task between iterations with vTaskDelay(pdMS_TO_TICKS(5)).
+  //    Confirm configTICK_RATE_HZ is 1000; at 100 Hz this rounds to 0 ticks and
+  //    the task never yields, which starves the watchdog.
+  // 4. Create the task with an 8192-byte stack and priority 1. Wi-Fi init,
+  //    DNSServer, WebServer and String JSON building overflow smaller stacks,
+  //    and the panic looks like an unrelated crash.
+  // 5. Start the task here, before waiting for Serial, so headless startup still
+  //    brings up Wi-Fi.
+  // 6. Every NetworkManager and WebPortal call must stay inside this task. The
+  //    class has no locking and getStatus() returns a String by value, so calling
+  //    it from the Arduino loop task can tear the heap buffer.
+  // 7. Leave the existing Arduino loop() unchanged.
   while (!Serial)
     ;
   Serial.println("");
