@@ -2,7 +2,6 @@
 
 #include <Arduino.h>    // Provides Arduino types such as String, IPAddress, and fixed-width integer types.
 #include <DNSServer.h>  // Provides the DNS server used to redirect captive-portal requests.
-#include <Preferences.h> // Provides access to ESP32 non-volatile storage for saved Wi-Fi credentials.
 #include <WiFi.h>       // Provides Wi-Fi interfaces and types used by the network manager.
 
 // Describes the current high-level Wi-Fi operating state reported by NetworkManager.
@@ -27,14 +26,15 @@ struct NetworkManagerStatus // Defines the status snapshot returned by getStatus
 class NetworkManager // Declares the class that owns the network-management state and helpers.
 { // Begins the class declaration.
   public: // Exposes operations that application code may call.
-    explicit NetworkManager(uint8_t resetButtonPin = 28); // Creates the manager and selects the credential-reset button GPIO.
+    explicit NetworkManager(uint8_t resetButtonPin); // Creates the manager and selects the credential-reset button GPIO.
+    NetworkManager(const NetworkManager &) = delete; // Prevents copying the owned DNS and Wi-Fi state.
+    NetworkManager &operator=(const NetworkManager &) = delete; // Prevents assigning owned DNS and Wi-Fi state.
 
     bool begin(uint32_t stationTimeoutMs = 15000); // Initializes networking and allows this long for a saved-router connection attempt.
     void loop(); // Advances pending network work, such as scans, connection requests, DNS, and reset handling.
 
     bool startAccessPoint(); // Starts the device's setup Wi-Fi access point.
-    bool connectToRouter(const String &ssid, const String &password, uint32_t timeoutMs = 15000); // Attempts to join the named router using the supplied timeout.
-    bool requestConnect(const String &ssid, const String &password, uint32_t timeoutMs = 15000); // Queues a router connection attempt for loop() to process without waiting in the caller.
+    bool requestConnect(const String &ssid, const String &password, uint32_t timeoutMs = 15000); // On false, getStatus().mode distinguishes an active attempt.
     void requestReboot(uint32_t delayMs = 500); // Schedules a reboot after the specified delay so a response can be sent first.
     bool disconnect(); // Disconnects the station interface from its current router.
 
@@ -48,16 +48,16 @@ class NetworkManager // Declares the class that owns the network-management stat
     bool startMDNS(); // Starts the local mDNS hostname service for access on the LAN.
     void stopMDNS(); // Stops the local mDNS hostname service if it is running.
 
-    int16_t scanNetworks(bool showHidden = false); // Performs the existing network-scan operation and returns its result.
     bool startScan(bool showHidden = false); // Starts a Wi-Fi scan asynchronously so the caller does not wait for completion.
     int16_t getScanCount() const; // Returns the current scan count or the Wi-Fi API's scan-in-progress/error status.
     void clearScanResults(); // Releases stored results from the most recent Wi-Fi scan.
     String getScannedNetworkSSID(uint16_t index) const; // Returns the SSID at the specified scan-result index.
     int32_t getScannedNetworkRSSI(uint16_t index) const; // Returns the signal strength for the specified scan result.
-    bool getScannedNetworkEncryption(uint16_t index) const; // Reports whether the specified scan result uses encryption.
+    int8_t getScannedNetworkEncryption(uint16_t index) const; // Returns -1 for invalid, 0 for open, and 1 for secured.
     uint8_t getScannedNetworkChannel(uint16_t index) const; // Returns the Wi-Fi channel for the specified scan result.
 
     String getApSSID() const; // Returns the SSID advertised by this device's setup access point.
+    IPAddress getApIP() const; // Returns the current setup access-point IP address.
     String getLastError() const; // Returns the most recently recorded network-operation error.
 
     bool isConnected() const; // Reports whether the station interface is connected to a router.
@@ -70,10 +70,14 @@ class NetworkManager // Declares the class that owns the network-management stat
   private: // Keeps implementation details inaccessible to application code.
     static constexpr uint32_t ResetHoldMs = 5000; // Requires the reset button to be held for five seconds.
     static constexpr uint32_t CaptivePortalDnsPort = 53; // Uses the standard DNS port for captive-portal responses.
+    static constexpr uint32_t StationLossGraceMs = 30000; // Waits for short router outages before restoring setup AP.
 
     uint8_t resetButtonPin; // GPIO number used to request a credential reset.
     uint32_t resetButtonPressedMs = 0; // Millisecond timestamp when the current button press began.
     bool resetButtonWasPressed = false; // Tracks whether a button press is currently being timed.
+    bool resetButtonHoldQualified = false; // Tracks whether the current press reached the reset hold duration.
+    bool stationLost = false; // Tracks a pending sustained station-loss recovery.
+    uint32_t stationLostMs = 0; // Millisecond timestamp when station loss was first observed.
     bool captivePortalStarted = false; // Tracks whether the captive-portal DNS server has started.
     bool mdnsStarted = false; // Tracks whether the mDNS service has started.
 
@@ -84,6 +88,7 @@ class NetworkManager // Declares the class that owns the network-management stat
     uint32_t pendingTimeoutMs = 0; // Timeout allowed for the pending connection attempt.
     uint32_t connectStartMs = 0; // Millisecond timestamp when the current attempt began.
     bool connectPending = false; // Tracks whether a queued connection attempt awaits loop().
+    bool connectSawDisconnected = false; // Prevents a prior connection from satisfying a new attempt.
 
     uint32_t rebootArmedMs = 0; // Millisecond timestamp when the deferred reboot was armed.
     uint32_t rebootDelayMs = 0; // Delay to wait before calling ESP.restart().
@@ -95,10 +100,11 @@ class NetworkManager // Declares the class that owns the network-management stat
     uint32_t lastRetryMs = 0; // Millisecond timestamp of the last blackout station retry.
 
     DNSServer dnsServer; // Handles DNS queries while clients use the setup access point.
-    Preferences preferences; // Reads and writes saved Wi-Fi credentials in ESP32 NVS.
     NetworkManagerMode mode = NetworkManagerMode::Idle; // Stores the manager's current high-level network state.
 
+    bool connectToRouter(const String &ssid, const String &password, uint32_t timeoutMs); // Blocking helper reserved for boot-time connection.
+
     String apSSID; // Stores the SSID currently assigned to the setup access point.
-    String apPassword; // Stores the password configured for the setup access point, if any.
+    String apPassword; // Stores a password if a protected setup access point is selected.
 }; // Ends the NetworkManager class declaration.
 

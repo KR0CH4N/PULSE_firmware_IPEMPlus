@@ -135,15 +135,15 @@ Call WiFi.persistent(false) & load SSID + Password from NVS (namespace: "wifi")
 | :--- | :--- | :--- |
 | `stopCaptivePortal()` | Definition and declaration return types differed. | Fixed: definition is now `void`. |
 | `startScan()` | `begin()` calls it and its asynchronous implementation now exists. | Implemented; verify it with the firmware build. |
-| `startCaptivePortal()` | `bool` return with an empty body; `begin()` branches on an undefined return value. | Implement DNS startup and return its real success result. |
-| `getScannedNetworkEncryption()` | Returns `bool`. Both values are meaningful, so "invalid index" cannot be reported — the guide's requirement is unsatisfiable as declared. | Widen to `int8_t`: `-1` invalid, `0` open, `1` secure. |
-| `getScannedNetwork*()` ×4 | Getters are `const`; they should not mutate `lastError`. | Keep them side-effect-free and use documented sentinels; callers validate scan state before reading. |
-| `getStatus()` | Ambiguous in `AP_STA`, where two interfaces are up with two IPs. `mode` also drifts from the driver during auto-reconnect. | Reconcile `mode` against `isConnected()`; pick the reported interface by mode. |
-| *(missing)* `getApIP()` | `WebPortal` needs the AP address while in STA mode to build captive redirects; the status snapshot cannot carry both. | Add it and return `WiFi.softAPIP()` (the selected address is `192.168.5.1`). |
-| `connectToRouter()`, `scanNetworks()` | Public blocking variants of methods that already have async versions — a 15 s stall if ever called from a handler. No existing callers. | Make both private, or delete `scanNetworks()`. |
-| `Preferences` member | Held for the object's lifetime while every credential guide says open/close per transaction. | Use a local `Preferences` in each of the four credential methods. |
+| `startCaptivePortal()` | `bool` return with an empty body; `begin()` branches on an undefined return value. | Implemented: wildcard DNS starts at the active AP address and reports failure. |
+| `getScannedNetworkEncryption()` | A `bool` return could not distinguish an invalid index from an open network. | Implemented as `int8_t`: `-1` invalid, `0` open, `1` secure. |
+| `getScannedNetwork*()` ×4 | Getters are `const`; they should not mutate `lastError`. | Implemented with bounds checks and documented sentinels; callers still check scan state. |
+| `getStatus()` | Ambiguous in `AP_STA`, where two interfaces are up with two IPs. `mode` also drifts from the driver during auto-reconnect. | Implemented: derive reported mode from connection intent and active driver interfaces; return station details when connected, otherwise AP details when active. |
+| `getApIP()` | `WebPortal` needs the AP address while in STA mode to build captive redirects; the status snapshot cannot carry both. | Implemented: returns `WiFi.softAPIP()`. |
+| `connectToRouter()`, `scanNetworks()` | Blocking connection helper should not be callable from a handler; synchronous scan API has no caller and duplicates async scanning. | `connectToRouter()` is private and used only during boot; the unused `scanNetworks()` API was removed. |
+| `Preferences` member | Held for the object's lifetime while every credential guide says open/close per transaction. | Removed from the header; `NetworkManager.cpp` includes `Preferences` and opens a local object per transaction. |
 | Private state | Error, pending-connect, reboot, AP-grace, and retry fields are now present in the header; a separate scan flag was intentionally omitted because the Wi-Fi driver reports scan state. | Verify the declared state against the implementation as methods are completed. |
-| Copy semantics | Owns a `DNSServer` and an NVS handle. | `= delete` copy constructor and copy assignment. |
+| Copy semantics | Owns a `DNSServer` and mutable Wi-Fi state. | Copy constructor and copy assignment are `= delete`. |
 
 ---
 
@@ -153,12 +153,12 @@ To avoid modifying DitroniX's original [`include/Hardware.h`](../include/Hardwar
 
 * **Single-include rule:** Only `src/main.cpp` includes `Hardware.h`. Neither `NetworkManager` nor `WebPortal` includes it — pins (like `User_Button = 28`) are passed via constructor parameters, so there are zero duplicate-symbol linker errors. Drop the constructor's `= 28` default and pass `User_Button` explicitly; the default re-hardcodes the very number this rule exists to avoid.
 * **`NetworkManager::begin()` owns its own `pinMode`.** The network task starts before `ConfigureBoard()` runs, so the reset pin would otherwise float for the first seconds of boot and could self-trigger a credential wipe.
-* **Background FreeRTOS task:** Spawn a lightweight task in `setup()` to run `network.loop()` and `portal.loop()` continuously. Because Arduino's `delay()` calls `vTaskDelay()`, the web server stays responsive even while DitroniX's original `loop()` runs unchanged.
+* **Background FreeRTOS task:** A task in `setup()` now runs `network.loop()` continuously. When `WebPortal` is added, its `begin()` and `loop()` must run in this same task. Because Arduino's `delay()` calls `vTaskDelay()`, the web server can stay responsive while DitroniX's original `loop()` runs unchanged.
 
 ```text
-FreeRTOS Task (WebServer / Wi-Fi)           DitroniX loop() (unchanged)
+FreeRTOS Task (Wi-Fi; WebServer when added)  DitroniX loop() (unchanged)
   ├── network.loop()  → DNS, STA/AP, reset    └── existing ATM90E36 / Serial / RS485 / OLED
-  ├── portal.loop()   → server.handleClient()
+  ├── portal.loop()   → server.handleClient() (to be added with WebPortal)
   └── vTaskDelay(5 ms)
 ```
 
@@ -168,8 +168,8 @@ FreeRTOS Task (WebServer / Wi-Fi)           DitroniX loop() (unchanged)
 | :--- | :--- | :--- |
 | Stack | `8192` bytes | Wi-Fi init, `DNSServer`, `WebServer` and `String` JSON building overflow the small defaults, and the panic looks like an unrelated crash. |
 | Priority | `1` | Above idle, below the Wi-Fi driver. |
-| `begin()` failure | Log `lastError`, retry with backoff | Do not fall through to `loop()` on a manager whose AP never came up. |
-| Tick delay | `vTaskDelay(pdMS_TO_TICKS(5))` | Confirm `configTICK_RATE_HZ` is 1000; at 100 Hz this rounds to **0 ticks** and the task never yields. |
+| `begin()` failure | Log `lastError`, retry after 5 seconds | Do not fall through to `loop()` on a manager whose AP never came up. |
+| Tick delay | 5 ms, with a minimum of one FreeRTOS tick | Avoids a zero-tick delay if `pdMS_TO_TICKS(5)` rounds down on a slower tick rate. |
 
 > **Headless note:** Spawn the Wi-Fi task *before* `while (!Serial);` in `setup()`, or add a timeout to that wait, so a board powered without a USB serial monitor still brings up Wi-Fi.
 
@@ -182,7 +182,7 @@ FreeRTOS Task (WebServer / Wi-Fi)           DitroniX loop() (unchanged)
 | `include/NetworkManager.h` + `src/NetworkManager.cpp` | Non-blocking Wi-Fi AP/STA state machine, async scan wrappers, NVS (`Preferences`) credential storage, `DNSServer` captive portal, `ESPmDNS`, blackout retry, deferred reboot, and `User_Button` reset logic. |
 | `include/WebPortal.h` + `src/WebPortal.cpp` | `WebServer` initialization, JSON string escaping, captive portal probe/redirect routes, and `/api/wifi/...` handlers. |
 | `include/WifiSetupHtml.h` | Minimal HTML/CSS/JS Wi-Fi setup & connection status page (`PROGMEM`). |
-| `src/main.cpp` | Minimal glue in `setup()` to start `NetworkManager`, `WebPortal`, and their background FreeRTOS task (original `Hardware.h` and `loop()` untouched). |
+| `src/main.cpp` | Starts `NetworkManager` in a background FreeRTOS task; add `WebPortal` to that task when implemented (original `Hardware.h` and `loop()` untouched). |
 
 ---
 
@@ -208,22 +208,30 @@ Execute in strict order—each step compiles and has a concrete verification che
 ### Phase 1 — Offline AP Mode & Web Server Bring-Up
 1. - [ ] **Finalize [`include/NetworkManager.h`](../include/NetworkManager.h)**
    - Public API: async scan methods (`startScan()`, `getScanCount()`, `clearScanResults()`, `getScannedNetworkChannel()`), deferred transitions (`requestConnect()`, `requestReboot()`), plus `getApSSID()`, `getApIP()` and `getLastError()`.
-   - **Private state** — `lastError`; pending-connect fields; reboot/grace/retry timers are already declared. Verify they match the API and implementation as each method is completed. No separate scan flag is needed when the Wi-Fi driver is the source of scan state.
-   - Apply every correction in §5: widen `getScannedNetworkEncryption()` to `int8_t`, make the blocking variants private, drop the `Preferences` member, drop the `= 28` constructor default, `= delete` the copy operations.
+   - **Private state** — `lastError`; pending-connect fields; reboot/grace/retry timers are declared and match the implementation. No separate scan flag is needed when the Wi-Fi driver is the source of scan state.
+   - Implemented: removed the `Preferences` member/include and constructor's `= 28` default; copy construction and assignment are deleted. Kept `apPassword` pending the setup-AP security decision. The blocking boot helper is private; the unused synchronous scan API was removed.
+   - *Build verification pending:* compile the header with `src/main.cpp` once PlatformIO is available.
    - Keep zero `#include <Hardware.h>` dependency.
    - *Verify:* Header compiles cleanly when included from `src/main.cpp`.
 2. - [ ] **Implement Offline AP + Captive Portal DNS in `src/NetworkManager.cpp`**
-   - Fix the malformed `NetworkManager.h` include and implement the still-empty `startCaptivePortal()` method. `startScan()` and the `stopCaptivePortal()` return type have already been addressed in source.
-   - `begin()`: add `pinMode(resetButtonPin, INPUT_PULLUP)` before reset polling. Keep the AP running if captive DNS fails; report the DNS error but do not make the board unreachable.
-   - `loop()`: implement its ordered responsibilities from the source guide — deferred reboot, DNS pump, reset button, queued-connect start and monitoring, AP grace period, recovery after AP shutdown, and blackout retry.
-   - Start `network` from a FreeRTOS task in `src/main.cpp` (`setup()`) with the §6 task parameters.
+   - Implemented: corrected the `NetworkManager.h` include; AP startup; captive DNS start/stop; asynchronous scanning and result getters.
+   - `begin()` configures the reset pin, tries saved credentials for the configured timeout, falls back to AP on failure, tolerates captive-DNS failure, and requests an asynchronous scan in AP mode.
+   - `loop()` now handles deferred reboot, reset-button credential clearing, DNS pumping, queued connection start/monitoring, debounced AP recovery after station loss, and blackout retry. It waits for active scans before starting a queued connection. Blackout checks are rate-limited even when no credentials are saved. AP grace-period shutdown remains pending.
+   - Implemented: `src/main.cpp` starts `NetworkManager` in a FreeRTOS task from `setup()` with the §6 stack and priority; the task retries failed startup and services `network.loop()`. Add `WebPortal` calls to this same task when the portal is implemented.
    - Implemented portions (reviewed in `src/NetworkManager.cpp`):
      - [x] `NetworkManager` constructor stores the reset-button pin and leaves hardware startup to `begin()`.
-     - [x] AP-only `begin()` configures the reset pin, starts the AP, tolerates captive-DNS failure, and requests an asynchronous scan.
+     - [x] `begin()` configures the reset pin, tries saved credentials first, and starts the AP/DNS/scan fallback when appropriate.
      - [x] `startAccessPoint()` configures the AP address, derives its SSID from the AP MAC, and records startup errors.
      - [x] `startCaptivePortal()` starts wildcard DNS at the active AP address; `stopCaptivePortal()` is safe when DNS is not running.
-     - [x] `startScan()` starts an asynchronous scan and handles an already-running scan.
+     - [x] `startScan()` avoids connection attempts, handles an already-running scan, and otherwise starts asynchronously.
      - [x] `clearScanResults()` releases completed scan results; callers must not invoke it during a live scan.
+     - [x] `getScanCount()` reports the driver scan status, and `getScannedNetworkSSID()` validates availability and index bounds.
+     - [x] `getScannedNetworkRSSI()`, `getScannedNetworkEncryption()`, and `getScannedNetworkChannel()` validate indexes and return their documented sentinel values.
+     - [x] `getStatus()`, `getApIP()`, `getLastError()`, `getApSSID()`, `isConnected()`, and `isAccessPointActive()` provide status snapshots and driver-backed accessors.
+     - [x] `loop()` processes captive DNS, deferred reboot, reset-button requests, connection attempts, station-loss AP recovery, and blackout retries. AP grace-period shutdown remains pending.
+     - [x] Reset flow: `resetButtonRequested()` detects a qualifying hold on release; `clearCredentials()` wipes NVS; `requestReboot()` defers restart; `loop()` services the timer and reset request.
+     - [x] `hasSavedCredentials()` and boot auto-connect in `begin()` try stored credentials before AP fallback.
+     - [x] `loop()` checks saved credentials at most every three minutes in AP mode and retries only when no AP clients are connected; station-only loss is debounced for 30 seconds before AP recovery.
    - *Verify:* Flash, join `IPEM-Plus-XXXX`, and confirm the client gets an address on the AP subnet while DitroniX's existing Serial output continues normally.
 3. - [ ] **Create `include/WebPortal.h` + `src/WebPortal.cpp` with status & captive portal routes**
    - Set up `WebServer(80)`, JSON-escape helper, `GET /api/wifi/status`, `GET /favicon.ico` (`204`), OS captive-portal probe routes, and mode-aware `onNotFound` (`302` in AP, `404` in STA). All redirects read `getApIP()`.
@@ -238,20 +246,18 @@ Execute in strict order—each step compiles and has a concrete verification che
 
 ### Phase 2 — Router Provisioning, NVS Persistence & Recovery
 1. - [ ] **Implement NVS storage (`Preferences`) in `src/NetworkManager.cpp`**
-   - Implement `loadCredentials()`, `saveCredentials()`, `clearCredentials()`, `hasSavedCredentials()` under namespace `"wifi"` using a **local** `Preferences` each time, validating SSID length (`1–32`) and password length (`0` for open or `8–63`).
-   - Check `putString()` return values; a worn or full NVS partition reports a short write rather than failing loudly.
+   - Implemented: shared credential validation plus `loadCredentials()`, `saveCredentials()`, `clearCredentials()`, and `hasSavedCredentials()` using local `Preferences` under namespace `"wifi"`. Credential validation uses SSID length (`1–32`) and password length (`0` for open or `8–63`); writes are checked.
    - *Verify:* Credentials persist across a reboot/power cycle.
 2. - [ ] **Implement `POST /api/wifi/connect` + non-blocking STA transition**
-   - Parse JSON body, call `network.requestConnect(ssid, password)`, and immediately return `200` JSON (never block or reboot in the handler). Return `409` if an attempt is already in flight.
-   - In `NetworkManager::loop()`, monitor the 15 s attempt while keeping the AP up: on success save to NVS, start `ESPmDNS` (`ipem-plus.local`) **with `addService("http","tcp",80)`**, print the router IP to Serial, and shut down AP + DNS after the grace period; on failure record a specific `lastError` and stay in AP mode.
+   - Parse JSON body, call `network.requestConnect(ssid, password)`, and immediately return `200` JSON (never block or reboot in the handler). If it returns false, inspect `getStatus().mode`: return `409` for `Connecting` and a validation error otherwise. This preserves the active attempt's error.
+   - Implemented in `NetworkManager`: `requestConnect()` validates and queues a nonblocking request; `loop()` clears stale connection errors when an attempt starts, waits for a prior station disconnect before accepting success, monitors terminal failures/timeouts, saves credentials after connecting to the requested SSID, and keeps or restores the AP on failure.
+   - Still add the HTTP route and finish the successful-connection path: start `ESPmDNS` (`ipem-plus.local`) with `addService("http","tcp",80)`, print the router IP, and shut down AP + DNS after the grace period.
    - *Verify:* Test a **wrong password** first (UI shows the error, AP stays up, nothing was written to NVS), then **valid credentials** (UI shows router IP, AP turns off after the grace period, `http://<router-ip>/` and `http://ipem-plus.local/` respond on LAN).
 3. - [ ] **Implement boot auto-connect & blackout/disconnect recovery**
-   - Fill in the `begin()` credential branch stubbed in Phase 1: 15 s `WIFI_STA` attempt → fallback to AP on failure.
-   - Enable `WiFi.setAutoReconnect(true)` in STA mode; in fallback AP mode (when credentials exist), retry STA every 2–3 min only when `WiFi.softAPgetStationNum() == 0`.
-   - Restart mDNS after each successful reconnect; the responder does not survive a drop.
-   - *Verify:* Reboot with router on → boots into STA. Reboot with router off → falls back to AP, then reconnects automatically once the router returns. Confirm `ipem-plus.local` still resolves after that recovery.
+   - Implemented: `begin()` attempts saved credentials for the supplied timeout, enables auto-reconnect on success, and falls back to AP if the attempt fails. In AP mode, `loop()` checks saved credentials at most every three minutes and retries only with no AP clients. In STA-only mode, it waits 30 seconds of continuous loss before restoring the AP and captive DNS.
+   - Still implement mDNS startup/restart after a successful connection and test boot/recovery behavior on-device.
+   - *Verify:* Reboot with router on → boots into STA. Reboot with router off → falls back to AP, then reconnects automatically once the router returns. Confirm `ipem-plus.local` resolves after recovery.
 4. - [ ] **Implement credential wipe (`POST /api/wifi/reset` + `User_Button` on `GPIO28`)**
-   - `POST /api/wifi/reset`: clear NVS, send `200` JSON first, then call `network.requestReboot(500)`.
-   - Poll `User_Button` (`GPIO28`, `LOW` = pressed) in `NetworkManager::loop()`: after a 5 s hold, wipe NVS and reboot **on release**.
-   - `clearCredentialsAndReboot()` must not reboot if the wipe failed — coming back still provisioned looks like the reset did nothing.
+   - Implemented in `NetworkManager`: `clearCredentials()`, `clearCredentialsAndReboot()`, and active-low `resetButtonRequested()` which reports a 5 s hold on release; `loop()` clears credentials and schedules a deferred reboot.
+   - Still add `POST /api/wifi/reset`: clear NVS, send `200` JSON first, then schedule `network.requestReboot(500)`.
    - *Verify:* Test both web Reset and the 5 s button hold → board wipes credentials and returns to `IPEM-Plus-XXXX`. Hold the button down through the reboot and confirm it does **not** wipe a second time.
