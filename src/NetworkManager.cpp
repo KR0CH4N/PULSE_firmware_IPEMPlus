@@ -75,83 +75,40 @@
 //      DNSServer and an NVS handle and must not be copied.
 // ============================================================================
 
-
-// Constructor definition: NetworkManager::NetworkManager(uint8_t resetButtonPin)
-// Stores the reset-button pin; the other fields use their default member initializers.
+// Constructor - IMPLEMENTED. Stores the reset pin; hardware setup remains in begin().
 NetworkManager::NetworkManager(uint8_t resetButtonPin)
-    : resetButtonPin(resetButtonPin){
-    // Other fields already use default member initializers from NetworkManager.h.
-    // Hardware pin setup and Wi-Fi startup stay in begin().
-}
+    : resetButtonPin(resetButtonPin) // Store the reset button pin; other members keep their defaults.
+{ // Open constructor body.
+} // Close constructor body without hardware calls.
 
-// Guide for NetworkManager::begin(uint32_t stationTimeoutMs) - PHASE 1 SHAPE, IMPLEMENTED.
-// Built so far (AP-only startup):
-// 1. Disable automatic Wi-Fi credential persistence with WiFi.persistent(false).
-// 2. Start the offline access point by calling startAccessPoint().
-// 3. Start captive-portal DNS by calling startCaptivePortal().
-// 4. Start the first Wi-Fi scan asynchronously; do not wait for completion here.
-// 5. Return true only when the required startup steps succeed.
-//
-// STILL TO ADD IN THIS METHOD - extend it now so Phase 2 is not a rewrite:
-// 6. pinMode(resetButtonPin, INPUT_PULLUP) as the first statement. The network
-//    task starts before main.cpp configures its own pins, so without this
-//    resetButtonRequested() reads a floating pin and can self-trigger a wipe
-//    during the first seconds of boot.
-// 7. The credential branch, stubbed now so its shape is fixed:
-//       if (hasSavedCredentials() && loadCredentials(ssid, password))
-//           -> attempt STA using stationTimeoutMs; on success start mDNS, call
-//              WiFi.setAutoReconnect(true), and return true WITHOUT raising the
-//              AP at all. On failure fall through to the AP path below.
-//       else
-//           -> the AP path below, which is already implemented.
-//    Until Phase 2, leave this as a comment and keep (void)stationTimeoutMs.
-// 8. Do not treat a captive-portal DNS failure as fatal. The code below calls
-//    WiFi.mode(WIFI_OFF), which leaves the board unreachable by any route except
-//    the reset button, over a convenience feature. Record lastError, keep the AP
-//    running, and return true; the user can still reach the portal by typing the
-//    AP address.
-//
-// Headers used by this AP-only begin():
-// - "NetworkManager.h": declares NetworkManager and its startAccessPoint(),
-//   startCaptivePortal(), and startScan() methods.
-// - <WiFi.h>: provides WiFi.persistent(); included by NetworkManager.h.
-// - <Arduino.h>: provides Serial and Arduino types; included by NetworkManager.h.
-// - <DNSServer.h>: provides the DNS member used by startCaptivePortal();
-//   included by NetworkManager.h.
-// - <Preferences.h> is not needed until credential storage is implemented.
-// - <ESPmDNS.h> is not needed until startMDNS() is implemented.
-
-bool NetworkManager::begin(uint32_t stationTimeoutMs)
+// Phase 1 AP-only startup - IMPLEMENTED. STA auto-connect remains for Phase 2.
+bool NetworkManager::begin(uint32_t stationTimeoutMs) // Initialize network hardware and startup state.
 {
-    (void)stationTimeoutMs; // Router connection attempts are implemented in a later phase.
-    WiFi.persistent(false); // Disable automatic Wi-Fi credential persistence so the library can manage credentials explicitly.
+    pinMode(resetButtonPin, INPUT_PULLUP); // Pull the reset pin up before any task polls it.
+    (void)stationTimeoutMs; // Silence unused warning until Phase 2 STA timeout is added.
 
-    // Start the offline access point and captive-portal DNS server.
-    if (!startAccessPoint())
+    WiFi.persistent(false); // Stop the Wi-Fi stack from auto-saving credentials to flash.
+
+    if (!startAccessPoint()) // Attempt to bring up the offline setup access point.
     {
-        Serial.println("NetworkManager: failed to start access point");
-        return false;
+        Serial.println("NetworkManager: failed to start access point"); // Log AP startup failure to serial.
+        return false; // Abort startup because the device has no active AP.
     }
 
-    // Start the captive-portal DNS server so setup-device clients can reach the local portal.
-    if (!startCaptivePortal())
+    if (!startCaptivePortal()) // Attempt to start wildcard DNS for captive-portal redirects.
     {
-        Serial.println("NetworkManager: failed to start captive portal DNS");
-        WiFi.softAPdisconnect(true);
-        WiFi.mode(WIFI_OFF);
-        mode = NetworkManagerMode::Idle;
-        return false;
+        lastError = "Failed to start captive portal DNS"; // Record the DNS failure for error reporting.
+        Serial.println("NetworkManager: failed to start captive portal DNS"); // Log DNS failure while keeping AP up.
+    }
+    
+    if (!startScan(true)) // Kick off an asynchronous Wi-Fi scan without blocking.
+    {
+        Serial.println("NetworkManager: initial Wi-Fi scan did not start"); // Log scan warning without failing boot.
     }
 
-    // Start the first Wi-Fi scan asynchronously so the caller does not wait for completion.
-    if (!startScan(true))
-    {
-        // Keep the AP available; a scan can be requested again later.
-        Serial.println("NetworkManager: initial Wi-Fi scan did not start");
-    }
-
-    return true;
+    return true; // Report startup success with the AP running.
 }
+
 
 // Guide for implementing NetworkManager::loop():
 // Run each step on every pass without waiting for Wi-Fi or DNS operations.
@@ -199,30 +156,7 @@ void NetworkManager::loop(){
 
 }
 
-// Guide for implementing NetworkManager::startCaptivePortal():
-// 1. Use WiFi.softAPIP() as the DNS response address; the configured AP address
-//    is 192.168.5.1, but do not hardcode it here.
-// 2. Start dnsServer on CaptivePortalDnsPort with "*" as the wildcard hostname.
-// 3. Set captivePortalStarted true only when dnsServer.start() succeeds.
-// 4. On failure set lastError and return false. Keep the AP running so a client
-//    can still try reaching its address directly.
-
-bool NetworkManager::startCaptivePortal(){
-    
-}
-
-
-// Guide for implementing NetworkManager::stopCaptivePortal():
-// 1. If captivePortalStarted is true, call dnsServer.stop().
-// 2. Set captivePortalStarted false after stopping the server.
-// 3. Must be safe to call when it was never started; do nothing in that case.
-
-void NetworkManager::stopCaptivePortal(){
-    
-}
-
-// Guide for NetworkManager::startAccessPoint() - IMPLEMENTED.
-// Built so far:
+// NetworkManager::startAccessPoint() - IMPLEMENTED.
 // 1. Switch the radio to AP+STA mode so the setup hotspot and station interface can coexist.
 // 2. Configure the access point IP, with that address as its gateway and a /24 subnet.
 // 3. Read the device MAC address and remove its separators so the suffix contains only hex digits.
@@ -232,55 +166,84 @@ void NetworkManager::stopCaptivePortal(){
 // 7. If a Wi-Fi setup step fails, return false instead of reporting that startup succeeded.
 // 8. After the access point starts successfully, set the current mode to AccessPoint and return true.
 //
-// STILL TO ADD:
-//  9. Record lastError on each of the four failure paths. They currently only
-//     print to Serial, so getLastError() cannot tell the user what went wrong.
-// 10. Settle the setup address. This method configures 192.168.5.1, while the
-//     plan document and every captive-portal redirect assumed 192.168.4.1. Pick
-//     one; everything downstream then reads WiFi.softAPIP() rather than a literal.
-// 11. WiFi.macAddress() is the STATION MAC. The AP interface has a different MAC,
-//     so the IPEM-Plus-XXXX suffix will not match the AP MAC seen in a Wi-Fi
-//     scanner. Use WiFi.softAPmacAddress() if that matters for labelling.
-// 12. WiFi.softAP() without a channel argument lands on channel 1. Consider
-//     passing one explicitly on this dual-band part.
+// Remaining considerations:
+// 1. Confirm 192.168.5.1 is the intended setup address; downstream code should
+//    read WiFi.softAPIP() rather than repeat the literal.
+// 2. WiFi.softAP() without a channel argument uses the default channel. Consider
+//    selecting one explicitly for this dual-band part.
 // Definition: NetworkManager::startAccessPoint()
-bool NetworkManager::startAccessPoint(){
+bool NetworkManager::startAccessPoint() // Configure and start the setup SoftAP alongside STA mode.
+{
+    if (!WiFi.mode(WIFI_AP_STA)) // Enable AP+STA so the hotspot and station scan/connect can coexist.
+    {
+        lastError = "Failed to set Wi-Fi mode to AP+STA"; // Record the mode failure for getLastError().
+        Serial.println("NetworkManager: failed to set Wi-Fi mode to AP+STA"); // Log mode failure to serial.
+        return false; // Abort AP startup because the radio mode was not set.
+    } 
 
-    // switch radio to AP+STA mode so setup hostpot and station interface can coexist
-    if(!WiFi.mode(WIFI_AP_STA)){
-        Serial.println("NetworkManager: failed to set Wi-Fi mode to AP+STA");
-        return false;
+    const IPAddress apIP(192, 168, 5, 1); // Define the setup AP address and gateway.
+    const IPAddress subnet(255, 255, 255, 0); // Define the /24 subnet mask for setup clients.
+
+    if (!WiFi.softAPConfig(apIP, apIP, subnet)) // Apply the static IP, gateway, and subnet to the SoftAP.
+    {
+        lastError = "Failed to configure access point IP, gateway, and subnet"; // Record the IP config failure.
+        Serial.println("NetworkManager: failed to configure access point IP, gateway, and subnet"); // Log IP config failure.
+        return false; // Abort AP startup because addressing failed.
     }
 
-    // define AP IP, gateway, and subnet for the setup hotspot
-    const IPAddress apIP(192,168,5,1);
-    const IPAddress subnet(255, 255, 255, 0);
+    String macAddress = WiFi.softAPmacAddress(); // Read the SoftAP MAC so the suffix matches the hotspot BSSID.
+    macAddress.replace(":", ""); // Strip colon separators so only hex digits remain.
 
-    // configure the access point IP, gateway, and subnet
-    if(!WiFi.softAPConfig(apIP, apIP, subnet)){
-        Serial.println("NetworkManager: failed to configure access point IP, gateway, and subnet");
-        return false;
+    if (macAddress.length() < 4) // Guard substring() against an unexpectedly short MAC string.
+    {
+        lastError = "MAC address too short to generate SSID suffix"; // Record the MAC failure for getLastError().
+        Serial.println("NetworkManager: MAC address too short to generate SSID suffix"); // Log MAC failure.
+        return false; // Abort AP startup because no valid SSID suffix can be built.
     }
 
-    // generate the setup SSID from the device MAC address
-    String macAddress = WiFi.macAddress();
-    macAddress.replace(":", "");
+    apSSID = "IPEM-Plus-"; // Start the setup SSID with the device prefix.
+    apSSID += macAddress.substring(macAddress.length() - 4); // Append the last four hex digits of the MAC.
 
-    // check that the MAC string has at least four characters before taking its suffix
-    if(macAddress.length() < 4){
-        Serial.println("NetworkManager: MAC address too short to generate SSID suffix");
-        return false;
-    }
+    if (!WiFi.softAP(apSSID.c_str())) // Start the open setup access point using the generated SSID.
+    { 
+        lastError = "Failed to start setup access point"; // Record the SoftAP failure for getLastError().
+        Serial.println("NetworkManager: failed to start setup access point"); // Log SoftAP failure to serial.
+        return false; // Abort AP startup because the hotspot did not come up.
+    } 
 
-     apSSID = "IPEM-Plus-"; 
-    apSSID += macAddress.substring(macAddress.length() - 4);
-        
-    if (!WiFi.softAP(apSSID.c_str())){
-        return false;
+    mode = NetworkManagerMode::AccessPoint; // Update manager state now that the SoftAP is active.
+    return true; // Report AP startup success.
+}
+
+// NetworkManager::startCaptivePortal() - IMPLEMENTED.
+// Uses the active AP address, starts wildcard DNS, and records startup failure
+// without stopping the AP.
+
+bool NetworkManager::startCaptivePortal() // Start wildcard DNS so portal clients resolve to the SoftAP.
+{
+    const IPAddress apIP = WiFi.softAPIP(); // Read the active SoftAP IP instead of hardcoding 192.168.5.1.
+
+    if (!dnsServer.start(CaptivePortalDnsPort, "*", apIP)) // Start DNS on CaptivePortalDnsPort answering all domains with apIP.
+    { // Open DNS start failure block.
+        captivePortalStarted = false; // Keep state false so loop() does not poll an unstarted DNS server.
+        lastError = "Failed to start captive portal DNS"; // Record the DNS failure for getLastError().
+        Serial.println("NetworkManager: failed to start captive portal DNS"); // Log DNS failure to serial.
+        return false; // Report failure while leaving the SoftAP running.
+    } // Close DNS start failure block.
+
+    captivePortalStarted = true; // Mark captive-portal DNS as active only after start() succeeds.
+    return true; // Report captive-portal startup success.
+}
+
+
+
+// NetworkManager::stopCaptivePortal() - IMPLEMENTED; safe to call when not running.
+
+void NetworkManager::stopCaptivePortal(){
+    if (captivePortalStarted) {
+        dnsServer.stop();
+        captivePortalStarted = false;
     }
-    
-    mode = NetworkManagerMode::AccessPoint;
-    return true;
 }
 
 // Guide for implementing NetworkManager::connectToRouter(const String &, const String &, uint32_t):
@@ -370,7 +333,7 @@ bool NetworkManager::startAccessPoint(){
 // 1. Return WiFi.scanNetworks(false, showHidden) directly.
 // 2. There are no existing callers; startScan() + getScanCount() replaces it.
 
-// Guide for implementing NetworkManager::startScan(bool showHidden):
+// NetworkManager::startScan() - IMPLEMENTED.
 // 1. Return true early when WiFi.scanComplete() == WIFI_SCAN_RUNNING. Read the
 //    driver, not a cached flag.
 // 2. Call clearScanResults() before starting. It must not run while a scan is
@@ -425,7 +388,7 @@ bool NetworkManager::startScan(bool showHidden)
 // 4. After a successful scan response is serialized, WebPortal calls
 //    clearScanResults() to release the result buffer.
 
-// Guide for implementing NetworkManager::clearScanResults():
+// NetworkManager::clearScanResults() - IMPLEMENTED.
 // 1. Call WiFi.scanDelete() to free the stored results. It also clears both
 //    scan status bits, so afterwards getScanCount() reports WIFI_SCAN_FAILED
 //    (-2) - see that method's guide for why -2 is not an error.

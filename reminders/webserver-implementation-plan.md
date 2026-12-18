@@ -217,6 +217,13 @@ Execute in strict order—each step compiles and has a concrete verification che
    - `begin()`: add `pinMode(resetButtonPin, INPUT_PULLUP)` before reset polling. Keep the AP running if captive DNS fails; report the DNS error but do not make the board unreachable.
    - `loop()`: implement its ordered responsibilities from the source guide — deferred reboot, DNS pump, reset button, queued-connect start and monitoring, AP grace period, recovery after AP shutdown, and blackout retry.
    - Start `network` from a FreeRTOS task in `src/main.cpp` (`setup()`) with the §6 task parameters.
+   - Implemented portions (reviewed in `src/NetworkManager.cpp`):
+     - [x] `NetworkManager` constructor stores the reset-button pin and leaves hardware startup to `begin()`.
+     - [x] AP-only `begin()` configures the reset pin, starts the AP, tolerates captive-DNS failure, and requests an asynchronous scan.
+     - [x] `startAccessPoint()` configures the AP address, derives its SSID from the AP MAC, and records startup errors.
+     - [x] `startCaptivePortal()` starts wildcard DNS at the active AP address; `stopCaptivePortal()` is safe when DNS is not running.
+     - [x] `startScan()` starts an asynchronous scan and handles an already-running scan.
+     - [x] `clearScanResults()` releases completed scan results; callers must not invoke it during a live scan.
    - *Verify:* Flash, join `IPEM-Plus-XXXX`, and confirm the client gets an address on the AP subnet while DitroniX's existing Serial output continues normally.
 3. - [ ] **Create `include/WebPortal.h` + `src/WebPortal.cpp` with status & captive portal routes**
    - Set up `WebServer(80)`, JSON-escape helper, `GET /api/wifi/status`, `GET /favicon.ico` (`204`), OS captive-portal probe routes, and mode-aware `onNotFound` (`302` in AP, `404` in STA). All redirects read `getApIP()`.
