@@ -44,7 +44,7 @@ All required libraries ship inside the `pioarduino` ESP32-C5 Arduino core alread
 
 ## 2. Implementation Conventions (Apply Everywhere)
 
-These are repeated at the top of [`src/NetworkManager.cpp`](../src/NetworkManager.cpp) and must hold in `WebPortal` too.
+These are repeated at the top of [`src/NetworkManager.cpp`](../src/NetworkManager.cpp) and must hold in `WifiWebServer` too.
 
 ### 2.1 Rollover-safe timing
 
@@ -63,11 +63,11 @@ Every failed operation records a short, user-displayable reason; `Serial.println
 
 ### 2.3 Single-task ownership
 
-`NetworkManager` has no internal locking. **All** `NetworkManager` and `WebPortal` calls must happen inside the one FreeRTOS network task. `getStatus()` and `getApSSID()` return `String` by value; calling them from the Arduino loop task can tear the heap buffer.
+`NetworkManager` has no internal locking. **All** `NetworkManager` and `WifiWebServer` calls must happen inside the one FreeRTOS network task. `getStatus()` and `getApSSID()` return `String` by value; calling them from the Arduino loop task can tear the heap buffer.
 
 ### 2.4 One source of truth for the AP address
 
-The selected setup IP is **`192.168.5.1`**. `startAccessPoint()` is the only place that configures it. The DNS responder and every captive-portal redirect must read `WiFi.softAPIP()` (exposed to `WebPortal` through `getApIP()`); do not duplicate the literal elsewhere.
+The selected setup IP is **`192.168.5.1`**. `startAccessPoint()` is the only place that configures it. The DNS responder and every captive-portal redirect must read `WiFi.softAPIP()` (exposed to `WifiWebServer` through `getApIP()`); do not duplicate the literal elsewhere.
 
 ### 2.5 Async scan return values are counter-intuitive
 
@@ -112,10 +112,10 @@ Call WiFi.persistent(false) & load SSID + Password from NVS (namespace: "wifi")
 | Endpoint | Method | Purpose |
 | :--- | :--- | :--- |
 | `/` | `GET` | Serves the Wi-Fi Setup & Connection Status page (stored in flash via `PROGMEM` for single-step upload). |
-| `/api/wifi/status` | `GET` | Returns current mode (`AP` / `CONNECTING` / `STA`), connected SSID, assigned IP, `rssi`, `apSsid`, and `lastError` as JSON. Mode must be reconciled against the driver, not read from the cached member — see §5. |
-| `/api/wifi/scan` | `GET` | Uses async `WiFi.scanNetworks(true)` / `WiFi.scanComplete()`: returns `202` (`{"scanning":true}`) while `getScanCount()` is `-1`, or `200` with JSON array (`ssid`, `rssi`, `secure`, `channel`) once it is `>= 0`. Calls `clearScanResults()` after serialising. |
-| `/api/wifi/connect` | `POST` | Validates JSON `ssid` & `password`, schedules a non-blocking STA connection attempt (`requestConnect`), and immediately returns `200` JSON. Rejected with `409` if an attempt is already in flight. |
-| `/api/wifi/reset` | `POST` | Clears saved credentials from NVS, returns `200` JSON first, then schedules a deferred reboot (`~500 ms`) back into Offline AP mode. |
+| `/api/wifi/status/` | `GET` | Returns current mode (`AP` / `CONNECTING` / `STA`), connected SSID, assigned IP, `rssi`, `apSsid`, and `lastError` as JSON. Mode must be reconciled against the driver, not read from the cached member — see §5. |
+| `/api/wifi/scan/` | `GET` | Uses async `WiFi.scanNetworks(true)` / `WiFi.scanComplete()`: returns `202` (`{"scanning":true}`) while `getScanCount()` is `-1`, or `200` with JSON array (`ssid`, `rssi`, `secure`, `channel`) once it is `>= 0`. Calls `clearScanResults()` after serialising. |
+| `/api/wifi/connect/` | `POST` | Validates JSON `ssid` & `password`, schedules a non-blocking STA connection attempt (`requestConnect`), and immediately returns `200` JSON. Rejected with `409` if an attempt is already in flight. |
+| `/api/wifi/reset/` | `POST` | Clears saved credentials from NVS, returns `200` JSON first, then schedules a deferred reboot (`~500 ms`) back into Offline AP mode. |
 | `/favicon.ico` | `GET` | Returns `204 No Content` to avoid wasted redirect loops. |
 | OS captive probes | `GET` | Explicit `302` → `http://` + `getApIP()` in AP mode for `/generate_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt`. |
 | *(catch-all)* | `onNotFound` | In AP mode, responds with `302` → `http://` + `getApIP()`; in STA mode, returns `404`. |
@@ -127,9 +127,9 @@ Call WiFi.persistent(false) & load SSID + Password from NVS (namespace: "wifi")
 
 ---
 
-## 5. `NetworkManager` API Corrections Required Before `WebPortal`
+## 5. `NetworkManager` API Corrections Required Before `WifiWebServer`
 
-`WebPortal` consumes these directly, so settle them first or the gaps get hardcoded into route handlers:
+`WifiWebServer` consumes these directly, so settle them first or the gaps get hardcoded into route handlers:
 
 | Item | Problem | Fix |
 | :--- | :--- | :--- |
@@ -139,7 +139,7 @@ Call WiFi.persistent(false) & load SSID + Password from NVS (namespace: "wifi")
 | `getScannedNetworkEncryption()` | A `bool` return could not distinguish an invalid index from an open network. | Implemented as `int8_t`: `-1` invalid, `0` open, `1` secure. |
 | `getScannedNetwork*()` ×4 | Getters are `const`; they should not mutate `lastError`. | Implemented with bounds checks and documented sentinels; callers still check scan state. |
 | `getStatus()` | Ambiguous in `AP_STA`, where two interfaces are up with two IPs. `mode` also drifts from the driver during auto-reconnect. | Implemented: derive reported mode from connection intent and active driver interfaces; return station details when connected, otherwise AP details when active. |
-| `getApIP()` | `WebPortal` needs the AP address while in STA mode to build captive redirects; the status snapshot cannot carry both. | Implemented: returns `WiFi.softAPIP()`. |
+| `getApIP()` | `WifiWebServer` needs the AP address while in STA mode to build captive redirects; the status snapshot cannot carry both. | Implemented: returns `WiFi.softAPIP()`. |
 | `connectToRouter()`, `scanNetworks()` | Blocking connection helper should not be callable from a handler; synchronous scan API has no caller and duplicates async scanning. | `connectToRouter()` is private and used only during boot; the unused `scanNetworks()` API was removed. |
 | `Preferences` member | Held for the object's lifetime while every credential guide says open/close per transaction. | Removed from the header; `NetworkManager.cpp` includes `Preferences` and opens a local object per transaction. |
 | Private state | Error, pending-connect, reboot, AP-grace, and retry fields are now present in the header; a separate scan flag was intentionally omitted because the Wi-Fi driver reports scan state. | Verify the declared state against the implementation as methods are completed. |
@@ -151,14 +151,14 @@ Call WiFi.persistent(false) & load SSID + Password from NVS (namespace: "wifi")
 
 To avoid modifying DitroniX's original [`include/Hardware.h`](../include/Hardware.h) or rewriting [`src/main.cpp`](../src/main.cpp)'s `loop()`:
 
-* **Single-include rule:** Only `src/main.cpp` includes `Hardware.h`. Neither `NetworkManager` nor `WebPortal` includes it — pins (like `User_Button = 28`) are passed via constructor parameters, so there are zero duplicate-symbol linker errors. Drop the constructor's `= 28` default and pass `User_Button` explicitly; the default re-hardcodes the very number this rule exists to avoid.
+* **Single-include rule:** Only `src/main.cpp` includes `Hardware.h`. Neither `NetworkManager` nor `WifiWebServer` includes it — pins (like `User_Button = 28`) are passed via constructor parameters, so there are zero duplicate-symbol linker errors. Drop the constructor's `= 28` default and pass `User_Button` explicitly; the default re-hardcodes the very number this rule exists to avoid.
 * **`NetworkManager::begin()` owns its own `pinMode`.** The network task starts before `ConfigureBoard()` runs, so the reset pin would otherwise float for the first seconds of boot and could self-trigger a credential wipe.
-* **Background FreeRTOS task:** A task in `setup()` now runs `network.loop()` continuously. When `WebPortal` is added, its `begin()` and `loop()` must run in this same task. Because Arduino's `delay()` calls `vTaskDelay()`, the web server can stay responsive while DitroniX's original `loop()` runs unchanged.
+* **Background FreeRTOS task:** A task in `setup()` now runs `network.loop()` continuously. When `WifiWebServer` is added, its `begin()` and `loop()` must run in this same task. Because Arduino's `delay()` calls `vTaskDelay()`, the web server can stay responsive while DitroniX's original `loop()` runs unchanged.
 
 ```text
 FreeRTOS Task (Wi-Fi; WebServer when added)  DitroniX loop() (unchanged)
   ├── network.loop()  → DNS, STA/AP, reset    └── existing ATM90E36 / Serial / RS485 / OLED
-  ├── portal.loop()   → server.handleClient() (to be added with WebPortal)
+  ├── wifiWebServer.loop() → server.handleClient() (to be added with WifiWebServer)
   └── vTaskDelay(5 ms)
 ```
 
@@ -180,9 +180,9 @@ FreeRTOS Task (Wi-Fi; WebServer when added)  DitroniX loop() (unchanged)
 | File | Responsibility |
 | :--- | :--- |
 | `include/NetworkManager.h` + `src/NetworkManager.cpp` | Non-blocking Wi-Fi AP/STA state machine, async scan wrappers, NVS (`Preferences`) credential storage, `DNSServer` captive portal, `ESPmDNS`, blackout retry, deferred reboot, and `User_Button` reset logic. |
-| `include/WebPortal.h` + `src/WebPortal.cpp` | `WebServer` initialization, JSON string escaping, captive portal probe/redirect routes, and `/api/wifi/...` handlers. |
-| `include/WifiSetupHtml.h` | Minimal HTML/CSS/JS Wi-Fi setup & connection status page (`PROGMEM`). |
-| `src/main.cpp` | Starts `NetworkManager` in a background FreeRTOS task; add `WebPortal` to that task when implemented (original `Hardware.h` and `loop()` untouched). |
+| `include/WifiWebServer.h` + `src/WifiWebServer.cpp` | `WebServer` initialization, JSON string escaping, captive portal probe/redirect routes, and `/api/wifi/...` handlers. |
+| `include/APSetupFrontend.h` | Minimal HTML/CSS/JS Wi-Fi setup & connection status page (`PROGMEM`). |
+| `src/main.cpp` | Starts `NetworkManager` in a background FreeRTOS task; add `WifiWebServer` to that task when implemented (original `Hardware.h` and `loop()` untouched). |
 
 ---
 
@@ -217,7 +217,7 @@ Execute in strict order—each step compiles and has a concrete verification che
    - Implemented: corrected the `NetworkManager.h` include; AP startup; captive DNS start/stop; asynchronous scanning and result getters.
    - `begin()` configures the reset pin, tries saved credentials for the configured timeout, falls back to AP on failure, tolerates captive-DNS failure, and requests an asynchronous scan in AP mode.
    - `loop()` now handles deferred reboot, reset-button credential clearing, DNS pumping, queued connection start/monitoring, debounced AP recovery after station loss, and blackout retry. It waits for active scans before starting a queued connection. Blackout checks are rate-limited even when no credentials are saved. AP grace-period shutdown remains pending.
-   - Implemented: `src/main.cpp` starts `NetworkManager` in a FreeRTOS task from `setup()` with the §6 stack and priority; the task retries failed startup and services `network.loop()`. Add `WebPortal` calls to this same task when the portal is implemented.
+   - Implemented: `src/main.cpp` starts `NetworkManager` in a FreeRTOS task from `setup()` with the §6 stack and priority; the task retries failed startup and services `network.loop()`. Add `WifiWebServer` calls to this same task when the server is implemented.
    - Implemented portions (reviewed in `src/NetworkManager.cpp`):
      - [x] `NetworkManager` constructor stores the reset-button pin and leaves hardware startup to `begin()`.
      - [x] `begin()` configures the reset pin, tries saved credentials first, and starts the AP/DNS/scan fallback when appropriate.
@@ -233,22 +233,23 @@ Execute in strict order—each step compiles and has a concrete verification che
      - [x] `hasSavedCredentials()` and boot auto-connect in `begin()` try stored credentials before AP fallback.
      - [x] `loop()` checks saved credentials at most every three minutes in AP mode and retries only when no AP clients are connected; station-only loss is debounced for 30 seconds before AP recovery.
    - *Verify:* Flash, join `IPEM-Plus-XXXX`, and confirm the client gets an address on the AP subnet while DitroniX's existing Serial output continues normally.
-3. - [ ] **Create `include/WebPortal.h` + `src/WebPortal.cpp` with status & captive portal routes**
-   - Set up `WebServer(80)`, JSON-escape helper, `GET /api/wifi/status`, `GET /favicon.ico` (`204`), OS captive-portal probe routes, and mode-aware `onNotFound` (`302` in AP, `404` in STA). All redirects read `getApIP()`.
-   - Call `portal.begin()` and `portal.loop()` inside the FreeRTOS task — never from the Arduino loop (§2.3).
-   - *Verify:* Join `IPEM-Plus-XXXX`, open `/api/wifi/status` on the AP address, and confirm valid JSON.
-4. - [ ] **Add async `GET /api/wifi/scan`**
+3. - [ ] **Create `include/WifiWebServer.h` + `src/WifiWebServer.cpp` with status & captive portal routes**
+   - Set up `WebServer(80)`, JSON-escape helper, `GET /api/wifi/status/`, `GET /favicon.ico` (`204`), OS captive-portal probe routes, and mode-aware `onNotFound` (`302` in AP, `404` in STA). All redirects read `getApIP()`.
+   - Call `wifiWebServer.begin()` and `wifiWebServer.loop()` inside the FreeRTOS task — never from the Arduino loop (§2.3).
+   - Lifecycle scaffold implemented: `begin()` registers `/`, status, scan, and not-found handlers and starts the server; `loop()` calls `handleClient()`. Unimplemented page/status/scan handlers currently return explicit placeholder responses.
+   - *Verify:* Join `IPEM-Plus-XXXX`, open `/api/wifi/status/` on the AP address, and confirm valid JSON.
+4. - [ ] **Add async `GET /api/wifi/scan/`**
    - Wrap `getScanCount()`: return `202` `{"scanning":true}` on `-1`; return `200` with `[{ssid, rssi, secure, channel}]` on `>= 0`, then call `clearScanResults()`. On `-2`, start or retry an async scan and return `202`; rate-limit retries if scan starts repeatedly fail.
    - *Verify:* Hit the scan route and confirm nearby 2.4 GHz / 5 GHz routers appear without dropping the AP connection. A brief stutter is expected (§3).
-5. - [ ] **Create `include/WifiSetupHtml.h` (`PROGMEM`) and wire `GET /`**
-   - Embed a minimal HTML/CSS/JS form (`R"rawliteral(...)rawliteral"`) that fetches `/api/wifi/status`, polls `/api/wifi/scan`, lists clickable routers, and submits SSID/password.
+5. - [ ] **Create `include/APSetupFrontend.h` (`PROGMEM`) and wire `GET /`**
+   - Embed a minimal HTML/CSS/JS form (`R"rawliteral(...)rawliteral"`) that fetches `/api/wifi/status/`, polls `/api/wifi/scan/`, lists clickable routers, and submits SSID/password.
    - *Verify:* Join `IPEM-Plus-XXXX` on phone/PC → captive portal opens the setup page and displays status + scanned networks.
 
 ### Phase 2 — Router Provisioning, NVS Persistence & Recovery
 1. - [ ] **Implement NVS storage (`Preferences`) in `src/NetworkManager.cpp`**
    - Implemented: shared credential validation plus `loadCredentials()`, `saveCredentials()`, `clearCredentials()`, and `hasSavedCredentials()` using local `Preferences` under namespace `"wifi"`. Credential validation uses SSID length (`1–32`) and password length (`0` for open or `8–63`); writes are checked.
    - *Verify:* Credentials persist across a reboot/power cycle.
-2. - [ ] **Implement `POST /api/wifi/connect` + non-blocking STA transition**
+2. - [ ] **Implement `POST /api/wifi/connect/` + non-blocking STA transition**
    - Parse JSON body, call `network.requestConnect(ssid, password)`, and immediately return `200` JSON (never block or reboot in the handler). If it returns false, inspect `getStatus().mode`: return `409` for `Connecting` and a validation error otherwise. This preserves the active attempt's error.
    - Implemented in `NetworkManager`: `requestConnect()` validates and queues a nonblocking request; `loop()` clears stale connection errors when an attempt starts, waits for a prior station disconnect before accepting success, monitors terminal failures/timeouts, saves credentials after connecting to the requested SSID, and keeps or restores the AP on failure.
    - Still add the HTTP route and finish the successful-connection path: start `ESPmDNS` (`ipem-plus.local`) with `addService("http","tcp",80)`, print the router IP, and shut down AP + DNS after the grace period.
@@ -257,7 +258,7 @@ Execute in strict order—each step compiles and has a concrete verification che
    - Implemented: `begin()` attempts saved credentials for the supplied timeout, enables auto-reconnect on success, and falls back to AP if the attempt fails. In AP mode, `loop()` checks saved credentials at most every three minutes and retries only with no AP clients. In STA-only mode, it waits 30 seconds of continuous loss before restoring the AP and captive DNS.
    - Still implement mDNS startup/restart after a successful connection and test boot/recovery behavior on-device.
    - *Verify:* Reboot with router on → boots into STA. Reboot with router off → falls back to AP, then reconnects automatically once the router returns. Confirm `ipem-plus.local` resolves after recovery.
-4. - [ ] **Implement credential wipe (`POST /api/wifi/reset` + `User_Button` on `GPIO28`)**
+4. - [ ] **Implement credential wipe (`POST /api/wifi/reset/` + `User_Button` on `GPIO28`)**
    - Implemented in `NetworkManager`: `clearCredentials()`, `clearCredentialsAndReboot()`, and active-low `resetButtonRequested()` which reports a 5 s hold on release; `loop()` clears credentials and schedules a deferred reboot.
-   - Still add `POST /api/wifi/reset`: clear NVS, send `200` JSON first, then schedule `network.requestReboot(500)`.
+   - Still add `POST /api/wifi/reset/`: clear NVS, send `200` JSON first, then schedule `network.requestReboot(500)`.
    - *Verify:* Test both web Reset and the 5 s button hold → board wipes credentials and returns to `IPEM-Plus-XXXX`. Hold the button down through the reboot and confirm it does **not** wipe a second time.

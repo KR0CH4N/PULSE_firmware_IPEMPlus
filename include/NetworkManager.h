@@ -1,3 +1,5 @@
+// header file for the NetworkManager class, which manages Wi-Fi connections, access points, and credential storage on an ESP32 device.
+
 #pragma once // Prevents this header from being included more than once in one compilation unit.
 
 #include <Arduino.h>    // Provides Arduino types such as String, IPAddress, and fixed-width integer types.
